@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 455" role="img" aria-labelledby="title description">
+  <title id="title">Spatial and temporal attention</title>
+  <desc id="description">On the left, one patch shares information with patches throughout a frame. On the right, matching spatial positions share information across three frames. These operations exchange features; the temporal lines do not depict tracked object motion.</desc>
+  <defs>
+    <pattern id="patches" width="28" height="28" patternUnits="userSpaceOnUse"><rect x="1" y="1" width="24" height="24" rx="3" fill="#e7edf5" stroke="#d2dce9"/></pattern>
+  </defs>
+  <rect x="1" y="1" width="958" height="453" rx="16" fill="#fafbfc" stroke="#dbe1e9"/>
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="38" y="46" fill="#26354a" font-size="23" font-weight="600">Two directions for sharing information</text>
+    <text x="38" y="76" fill="#68758a" font-size="17">Alternate these operations inside the video network.</text>
+    <path d="M 422 110 V 368" stroke="#dbe1e9"/>
+    <text x="218" y="125" text-anchor="middle" fill="#2d548a" font-size="21" font-weight="600">Spatial attention</text>
+    <text x="218" y="154" text-anchor="middle" fill="#68758a" font-size="17">Locations within one frame</text>
+    <g transform="translate(162 185)">
+      <rect x="-8" y="-8" width="126" height="126" rx="10" fill="#fff" stroke="#b7c5d6"/>
+      <rect width="112" height="112" fill="url(#patches)"/>
+      <g stroke="#789ccf" stroke-width="1.6" opacity="0.85"><path d="M 41 41 L 13 13 M 41 41 L 69 13 M 41 41 L 97 41 M 41 41 L 13 69 M 41 41 L 69 97 M 41 41 L 97 97"/></g>
+      <rect x="29" y="29" width="24" height="24" rx="3" fill="#4b78b8"/>
+      <g fill="#a6bfdf"><circle cx="13" cy="13" r="4"/><circle cx="69" cy="13" r="4"/><circle cx="97" cy="41" r="4"/><circle cx="13" cy="69" r="4"/><circle cx="69" cy="97" r="4"/><circle cx="97" cy="97" r="4"/></g>
+    </g>
+    <text x="218" y="338" text-anchor="middle" fill="#52647e" font-size="17">Context across the image</text>
+    <text x="677" y="125" text-anchor="middle" fill="#2d548a" font-size="21" font-weight="600">Temporal attention</text>
+    <text x="677" y="154" text-anchor="middle" fill="#68758a" font-size="17">A spatial position across frames</text>
+    <g fill="#fff" stroke="#b7c5d6"><rect x="466" y="177" width="126" height="126" rx="10"/><rect x="616" y="177" width="126" height="126" rx="10"/><rect x="766" y="177" width="126" height="126" rx="10"/></g>
+    <g transform="translate(474 185)"><rect width="112" height="112" fill="url(#patches)"/><rect x="29" y="29" width="24" height="24" rx="3" fill="#4b78b8"/></g>
+    <g transform="translate(624 185)"><rect width="112" height="112" fill="url(#patches)"/><rect x="29" y="29" width="24" height="24" rx="3" fill="#4b78b8"/></g>
+    <g transform="translate(774 185)"><rect width="112" height="112" fill="url(#patches)"/><rect x="29" y="29" width="24" height="24" rx="3" fill="#4b78b8"/></g>
+    <g fill="none" stroke="#4b78b8" stroke-width="2.5"><path d="M 515 226 Q 589 166 665 226 Q 739 166 815 226"/></g>
+    <g fill="#fff"><circle cx="515" cy="226" r="4"/><circle cx="665" cy="226" r="4"/><circle cx="815" cy="226" r="4"/></g>
+    <g fill="#52647e" font-size="17" text-anchor="middle"><text x="529" y="334">Frame 1</text><text x="679" y="334">Frame 2</text><text x="829" y="334">Frame 3</text></g>
+    <text x="677" y="364" text-anchor="middle" fill="#68758a" font-size="16">Shared features, not explicit object tracks</text>
+    <path d="M 38 391 H 922" stroke="#e0e5ec"/>
+    <text x="38" y="422" fill="#7a8798" font-size="15">LABBOOK / CONCEPTUAL DIAGRAM</text>
+    <text x="922" y="422" text-anchor="end" fill="#7a8798" font-size="15">A subset of connections is shown</text>
+  </g>
+</svg>

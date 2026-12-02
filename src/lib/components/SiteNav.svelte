@@ -10,11 +10,10 @@
 	let { access }: { access?: Access } = $props();
 	let browserHash = $state<string | null>(null);
 	const links = [
-		{ href: '/', label: 'Papers', section: 'papers' },
+		{ href: '/#/', label: 'Papers', section: 'papers' },
 		{ href: '/#/concepts', label: 'Concepts', section: 'concepts' },
-		{ href: '/corkboard', label: 'Corkboard', section: 'corkboard' },
-		{ href: '/blogs', label: 'Blogs', section: 'blogs' },
-		{ href: '/daily-quiz', label: 'Daily Quiz', section: 'quiz' }
+		{ href: '/corkboard', label: 'Corkboards', section: 'corkboard' },
+		{ href: '/blogs', label: 'Blogs', section: 'blogs' }
 	] as const;
 	let hash = $derived(browserHash ?? page.url.hash);
 	let active = $derived(
@@ -24,13 +23,9 @@
 				: 'papers'
 			: page.url.pathname === '/blogs' || page.url.pathname.startsWith('/blogs/')
 				? 'blogs'
-				: ['/daily-quiz', '/quiz', '/history', '/sources', '/topics', '/prompts'].some(
-							(path) => page.url.pathname === path || page.url.pathname.startsWith(`${path}/`)
-					  )
-					? 'quiz'
-					: page.url.pathname === '/corkboard'
-						? 'corkboard'
-						: ''
+				: page.url.pathname === '/corkboard' || page.url.pathname.startsWith('/corkboard/')
+					? 'corkboard'
+					: ''
 	);
 	function updateHash() {
 		browserHash = window.location.hash;
@@ -50,7 +45,7 @@
 >
 <header class="site-header">
 	<div class="header-inner">
-		<a class="brand" href={resolve('/')} aria-label="Labbook home">
+		<a class="brand" href={resolve('/#/')} aria-label="Labbook home">
 			<span class="brand-symbol" aria-hidden="true">
 				<svg width="21" height="21" viewBox="0 0 18 18" fill="none">
 					<path d="M4 3v12h10M8 3v8h6" stroke="currentColor" stroke-width="1.5" />

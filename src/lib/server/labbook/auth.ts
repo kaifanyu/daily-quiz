@@ -8,7 +8,9 @@ export interface NotebookAccess {
 	loginConfigured: boolean;
 }
 export const SESSION_COOKIE = 'labbook_owner';
-const MAX_AGE = 60 * 60 * 12;
+const MAX_AGE = 60 * 60 * 24 * 30;
+// Renew on use at most once a day, rather than issuing a cookie on every autosave.
+const RENEW_AFTER = 60 * 60 * 24;
 const encoder = new TextEncoder();
 
 export function notebookSetting(platform: App.Platform | undefined, name: string): string {
@@ -100,6 +102,7 @@ export async function getNotebookAccess(event: RequestEvent): Promise<NotebookAc
 				const data = JSON.parse(new TextDecoder().decode(decode(payload))),
 					now = Math.floor(Date.now() / 1000);
 				owner = Number.isInteger(data.exp) && data.exp > now && data.exp <= now + MAX_AGE;
+				if (owner && data.exp <= now + MAX_AGE - RENEW_AFTER) await createOwnerSession(event);
 			}
 		} catch {
 			/* Invalid sessions never grant access. */

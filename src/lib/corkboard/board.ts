@@ -4,7 +4,13 @@ export const COLORS = ['yellow', 'cream', 'pink', 'blue', 'green'] as const;
 export const MIN_ZOOM = 0.2;
 export const MAX_ZOOM = 2;
 export const MAX_CARDS = 500;
+export const MAX_PINS = 4000;
+export const MAX_THREADS = 2000;
+export const MAX_WRITING_IMAGES = 20;
+export const MAX_CARD_TEXT = 20_000;
 export type Point = { x: number; y: number };
+export type Bounds = Point & { width: number; height: number };
+export type PinAnchor = { id: string; cardId?: string; point: Point };
 export type CardKind = 'note' | 'paper' | 'image';
 
 export function safeUrl(value: string): string | null {
@@ -17,6 +23,24 @@ export function safeUrl(value: string): string | null {
 }
 
 const coordinate = z.number().finite().min(-1_000_000).max(1_000_000);
+const writingImageSchema = z.object({
+	name: z.string().max(200),
+	mime: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
+	data: z
+		.string()
+		.max(6_000_000)
+		.regex(/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/)
+});
+const pinSchema = z
+	.object({
+		id: z.string().min(1).max(100),
+		cardId: z.string().min(1).max(100).optional(),
+		x: coordinate,
+		y: coordinate
+	})
+	.refine((pin) => !pin.cardId || (pin.x >= 0 && pin.x <= 1 && pin.y >= 0 && pin.y <= 1), {
+		message: 'Attached pins must be inside their card'
+	});
 const cardSchema = z.object({
 	id: z.string().min(1).max(100),
 	kind: z.enum(['note', 'paper', 'image']),
@@ -29,7 +53,11 @@ const cardSchema = z.object({
 	showFrame: z.boolean().optional(),
 	pin: z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) }).optional(),
 	title: z.string().max(200),
-	text: z.string().max(20_000),
+	text: z.string().max(MAX_CARD_TEXT),
+	attachments: z
+		.record(z.string().regex(/^[a-zA-Z0-9-]{1,100}$/), writingImageSchema)
+		.refine((images) => Object.keys(images).length <= MAX_WRITING_IMAGES)
+		.optional(),
 	url: z
 		.string()
 		.max(4000)
@@ -44,9 +72,11 @@ const boardSchema = z
 		version: z.literal(1),
 		name: z.string().max(100),
 		cards: z.array(cardSchema).max(MAX_CARDS),
+		// Card IDs still identify their original pin, preserving existing boards exactly.
+		pins: z.array(pinSchema).max(MAX_PINS).optional(),
 		threads: z
 			.array(z.object({ id: z.string().min(1).max(100), from: z.string(), to: z.string() }))
-			.max(2000),
+			.max(MAX_THREADS),
 		camera: z.object({ x: coordinate, y: coordinate, zoom: z.number().min(MIN_ZOOM).max(MAX_ZOOM) })
 	})
 	.superRefine((board, ctx) => {
@@ -55,6 +85,12 @@ const boardSchema = z
 		const pairs = new Set<string>();
 		if (ids.size !== board.cards.length)
 			ctx.addIssue({ code: 'custom', message: 'Duplicate card IDs' });
+		const cardIds = new Set(ids);
+		for (const pin of board.pins ?? []) {
+			if (ids.has(pin.id) || (pin.cardId && !cardIds.has(pin.cardId)))
+				ctx.addIssue({ code: 'custom', message: 'Invalid pin' });
+			ids.add(pin.id);
+		}
 		for (const thread of board.threads) {
 			const pair = [thread.from, thread.to].sort().join('\0');
 			if (
@@ -72,6 +108,7 @@ const boardSchema = z
 	});
 
 export type BoardCard = z.infer<typeof cardSchema>;
+export type WritingChange = Partial<Pick<BoardCard, 'title' | 'text' | 'color' | 'attachments'>>;
 export type Board = z.infer<typeof boardSchema>;
 export type Camera = Board['camera'];
 
@@ -111,7 +148,7 @@ export function makeCard(kind: CardKind, point: Point): BoardCard {
 		text: '',
 		url: '',
 		image: '',
-		...(kind === 'paper' ? { height: 280 } : {})
+		...(kind === 'paper' ? { x: point.x - 210, y: point.y - 190, width: 420, height: 380 } : {})
 	};
 }
 
@@ -127,6 +164,101 @@ export function pinAtPoint(card: BoardCard, point: Point): Point {
 		x: Math.max(0, Math.min(1, (point.x - card.x) / card.width)),
 		y: Math.max(0, Math.min(1, (point.y - card.y) / card.height))
 	};
+}
+
+/** Resolve both the original card pins and independently placed thread pins. */
+export function boardPins(board: Board): PinAnchor[] {
+	const cards = new Map(board.cards.map((card) => [card.id, card]));
+	return [
+		...board.cards.map((card) => ({ id: card.id, cardId: card.id, point: pinPoint(card) })),
+		...(board.pins ?? []).map((pin) => {
+			const card = pin.cardId ? cards.get(pin.cardId) : undefined;
+			return {
+				id: pin.id,
+				cardId: pin.cardId,
+				point: card
+					? { x: card.x + pin.x * card.width, y: card.y + pin.y * card.height }
+					: { x: pin.x, y: pin.y }
+			};
+		})
+	];
+}
+
+export function addPin(board: Board, point: Point, cardId?: string): string | null {
+	if ((board.pins?.length ?? 0) >= MAX_PINS) return null;
+	const card = board.cards.find((card) => card.id === cardId);
+	if (cardId && !card) return null;
+	const id = crypto.randomUUID();
+	board.pins ??= [];
+	board.pins.push({
+		id,
+		...(cardId ? { cardId } : {}),
+		...(card ? pinAtPoint(card, point) : clampPoint(point))
+	});
+	return id;
+}
+
+function clampPoint(point: Point): Point {
+	return {
+		x: Math.max(-1_000_000, Math.min(1_000_000, point.x)),
+		y: Math.max(-1_000_000, Math.min(1_000_000, point.y))
+	};
+}
+
+export function movePin(board: Board, id: string, point: Point) {
+	const original = board.cards.find((card) => card.id === id);
+	if (original) {
+		original.pin = pinAtPoint(original, point);
+		return;
+	}
+	const pin = board.pins?.find((pin) => pin.id === id);
+	if (!pin) return;
+	const card = board.cards.find((card) => card.id === pin.cardId);
+	Object.assign(pin, card ? pinAtPoint(card, point) : clampPoint(point));
+}
+
+/** Replace a thread with two segments sharing a reusable junction pin. */
+export function splitThread(board: Board, threadId: string, point: Point): string | null {
+	const thread = board.threads.find((thread) => thread.id === threadId);
+	if (!thread || board.threads.length >= MAX_THREADS) return null;
+	const id = addPin(board, point);
+	if (!id) return null;
+	board.threads.push({ id: crypto.randomUUID(), from: id, to: thread.to });
+	thread.to = id;
+	return id;
+}
+
+export function removeCards(board: Board, ids: string[]) {
+	const removed = new Set(ids);
+	for (const pin of board.pins ?? []) {
+		if (pin.cardId && removed.has(pin.cardId)) removed.add(pin.id);
+	}
+	board.cards = board.cards.filter((card) => !removed.has(card.id));
+	if (board.pins) board.pins = board.pins.filter((pin) => !removed.has(pin.id));
+	board.threads = board.threads.filter(
+		(thread) => !removed.has(thread.from) && !removed.has(thread.to)
+	);
+}
+
+export function selectionBox(from: Point, to: Point): Bounds {
+	return {
+		x: Math.min(from.x, to.x),
+		y: Math.min(from.y, to.y),
+		width: Math.abs(to.x - from.x),
+		height: Math.abs(to.y - from.y)
+	};
+}
+
+export function cardsInBox(cards: BoardCard[], box: Bounds): string[] {
+	return cards
+		.filter(
+			(card) =>
+				card.x <= box.x + box.width &&
+				card.x + card.width >= box.x &&
+				card.y <= box.y + box.height &&
+				card.y + card.height >= box.y
+		)
+		.map((card) => card.id);
 }
 
 export function cardBounds(cards: BoardCard[]) {
@@ -183,8 +315,8 @@ export function threadPath(from: Point, to: Point): string {
 	return `M ${from.x} ${from.y} C ${from.x + (to.x - from.x) * 0.25} ${from.y + (to.y - from.y) * 0.4 + sag}, ${from.x + (to.x - from.x) * 0.75} ${from.y + (to.y - from.y) * 0.6 + sag}, ${to.x} ${to.y}`;
 }
 
-export function zoomAt(camera: Camera, zoom: number, point: Point): Camera {
-	zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
+export function zoomAt(camera: Camera, zoom: number, point: Point, minimumZoom = MIN_ZOOM): Camera {
+	zoom = Math.min(MAX_ZOOM, Math.max(minimumZoom, zoom));
 	return {
 		zoom,
 		x: point.x - ((point.x - camera.x) / camera.zoom) * zoom,
@@ -192,14 +324,19 @@ export function zoomAt(camera: Camera, zoom: number, point: Point): Camera {
 	};
 }
 
-export function fitCamera(cards: BoardCard[], width: number, height: number): Camera {
+export function fitCamera(
+	cards: BoardCard[],
+	width: number,
+	height: number,
+	minimumZoom = MIN_ZOOM
+): Camera {
 	if (!cards.length) return { x: 0, y: 0, zoom: 1 };
 	const left = Math.min(...cards.map((card) => card.x));
 	const top = Math.min(...cards.map((card) => card.y)) - 24;
 	const right = Math.max(...cards.map((card) => card.x + card.width));
 	const bottom = Math.max(...cards.map((card) => card.y + card.height));
 	const zoom = Math.max(
-		MIN_ZOOM,
+		minimumZoom,
 		Math.min(1, (width - 96) / (right - left), (height - 170) / (bottom - top))
 	);
 	return {
@@ -209,7 +346,7 @@ export function fitCamera(cards: BoardCard[], width: number, height: number): Ca
 	};
 }
 
-function openDatabase(): Promise<IDBDatabase> {
+export function openDatabase(): Promise<IDBDatabase> {
 	return new Promise((resolve, reject) => {
 		const request = indexedDB.open('daily-quiz-corkboard', 1);
 		request.onupgradeneeded = () => request.result.createObjectStore('boards');

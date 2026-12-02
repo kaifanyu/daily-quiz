@@ -7,7 +7,6 @@
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Alert from '$lib/components/Alert.svelte';
 	import QuizListItem from '$lib/components/QuizListItem.svelte';
-	import { pct } from '$lib/format';
 
 	let { data }: { data: PageData } = $props();
 
@@ -17,7 +16,10 @@
 
 <svelte:head><title>Daily Quiz — Labbook</title></svelte:head>
 
-<PageHeader title="Daily Quiz" subtitle="A little practice. A deeper understanding.">
+<PageHeader
+	title="Daily Quiz"
+	subtitle="10 questions. One paragraph each. A little practice every day."
+>
 	{#snippet actions()}
 		{#if dash?.latest_quiz_id}
 			<Button href={`/quiz/${dash.latest_quiz_id}`} variant="secondary" size="md"
@@ -42,11 +44,7 @@
 	<div class="grid grid-cols-2 gap-4 lg:grid-cols-3">
 		<StatCard label="Quizzes" value={dash.stats.total_quizzes} />
 		<StatCard label="Completed" value={dash.stats.completed_quizzes} />
-		<StatCard
-			label="Avg MCQ accuracy"
-			value={pct(dash.stats.avg_mcq_accuracy)}
-			sub="across completed quizzes"
-		/>
+		<StatCard label="Questions per quiz" value={10} sub="short paragraph answers" />
 	</div>
 
 	<div class="mt-8">
@@ -61,7 +59,7 @@
 			{#if recent.length === 0}
 				<EmptyState
 					title="No quizzes yet"
-					description="Generate your first difficult daily quiz to start learning."
+					description="Start a quiz with 10 short-answer questions from your topic bank."
 				>
 					<Button href="/quiz/new">Generate quiz</Button>
 				</EmptyState>

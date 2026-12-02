@@ -1,6 +1,5 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { normalizeLibrary } from '$lib/labbook/model';
 import { getNotebookAccess } from '$lib/server/labbook/auth';
 import { readNotebook, saveNotebook } from '$lib/server/labbook/library';
 const headers = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' };
@@ -55,7 +54,8 @@ export const PUT: RequestHandler = async (event) => {
 		try {
 			const parsed = JSON.parse(raw);
 			if (parsed.version !== 2) throw new Error('Reload Labbook before saving this library.');
-			state = normalizeLibrary(parsed).state;
+			// The storage boundary validates once, for both local and cloud saves.
+			state = parsed;
 		} catch (error) {
 			return json(
 				{ message: error instanceof Error ? error.message : 'Invalid notebook data.' },

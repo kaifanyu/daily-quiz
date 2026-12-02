@@ -8,6 +8,7 @@ export interface BankCategorySummary {
 	topicCount: number;
 	/** Effective share of the category mix (0–1), normalized across usable categories. */
 	share: number;
+	topics: { name: string; weight: number }[];
 }
 
 export const load: PageServerLoad = async ({ platform }) => {
@@ -25,6 +26,7 @@ export const load: PageServerLoad = async ({ platform }) => {
 			.map((c) => ({
 				name: c.name,
 				topicCount: c.topics.length,
+				topics: c.topics.map((topic) => ({ name: topic.name, weight: topic.weight })),
 				share: totalWeight > 0 ? c.weight / totalWeight : 0
 			}))
 			.sort((a, b) => b.share - a.share);

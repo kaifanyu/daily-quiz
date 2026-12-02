@@ -48,6 +48,7 @@ export function renderMath(source: string, displayMode: boolean): string {
 }
 
 function safeLink(value: string) {
+	if (/^#[A-Za-z0-9_-]+$/.test(value)) return value;
 	try {
 		const url = new URL(value);
 		return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
@@ -70,7 +71,12 @@ function attachmentImage(id: string, alt: string, attachments: Attachments) {
 
 // Inline markup is scanned from the original text. User text never becomes a
 // replacement token, and generated HTML is never reparsed as Markdown.
-function renderInline(source: string, attachments: Attachments, depth = 0): string {
+function renderInline(
+	source: string,
+	attachments: Attachments,
+	depth = 0,
+	locate?: (position: number) => number
+): string {
 	if (depth > 12) return escapeHtml(source);
 	let html = '',
 		plain = '',
@@ -83,6 +89,18 @@ function renderInline(source: string, attachments: Attachments, depth = 0): stri
 		flush();
 		html += result;
 		position += length;
+	};
+	const emitImage = (html: string, markup: string) => {
+		const size = /^\{width=(\d{1,4})\}/.exec(source.slice(position + markup.length));
+		const width = size ? Number(size[1]) : 0;
+		const suffix = width >= 48 && width <= 2400 ? size![0] : '';
+		const length = markup.length + suffix.length;
+		const attributes = `${suffix ? ` width="${width}"` : ''}${
+			locate
+				? ` data-image-start="${locate(position)}" data-image-end="${locate(position + length)}"`
+				: ''
+		}`;
+		emit(html.replace(/^<img\b/, `<img${attributes}`), length);
 	};
 	const closingIndex = (delimiter: string, from: number) => {
 		let at = source.indexOf(delimiter, from);
@@ -122,17 +140,37 @@ function renderInline(source: string, attachments: Attachments, depth = 0): stri
 		if (rest.startsWith('![')) {
 			const match = /^!\[([^\]\n]*)\]\(attachment:([A-Za-z0-9_-]+)\)/.exec(rest);
 			if (match) {
-				emit(attachmentImage(match[2], match[1], attachments), match[0].length);
+				emitImage(attachmentImage(match[2], match[1], attachments), match[0]);
 				continue;
+			}
+			const remote = /^!\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^\s)]+))(?:\s+"(?:\\.|[^"\\])*")?\)/.exec(
+				rest
+			);
+			if (remote) {
+				const destination = remote[2] ?? remote[3];
+				const url = /^\/blogs\/[A-Za-z0-9_./-]+$/.test(destination)
+					? destination
+					: /^https?:\/\//i.test(destination)
+						? safeLink(destination)
+						: null;
+				if (url) {
+					emitImage(
+						`<img class="note-image" src="${escapeHtml(url)}" alt="${escapeHtml(remote[1])}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`,
+						remote[0]
+					);
+					continue;
+				}
 			}
 		}
 		if (source[position] === '[') {
-			const match = /^\[([^\]\n]+)\]\(([^\s)]+)\)/.exec(rest);
+			const match = /^\[([^\]\n]+)\]\((?:<([^>\n]+)>|([^\s)]+))(?:\s+"(?:\\.|[^"\\])*")?\)/.exec(
+				rest
+			);
 			if (match) {
-				const url = safeLink(match[2]);
+				const url = safeLink(match[2] ?? match[3]);
 				if (url) {
 					emit(
-						`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(match[1])}</a>`,
+						`<a href="${escapeHtml(url)}"${url.startsWith('#') ? '' : ' target="_blank" rel="noopener noreferrer"'}>${escapeHtml(match[1])}</a>`,
 						match[0].length
 					);
 					continue;
@@ -156,7 +194,7 @@ function renderInline(source: string, attachments: Attachments, depth = 0): stri
 			const close = closingIndex(delimiter, position + 2);
 			if (close > position + 2) {
 				emit(
-					`<strong>${renderInline(source.slice(position + 2, close), attachments, depth + 1)}</strong>`,
+					`<strong>${renderInline(source.slice(position + 2, close), attachments, depth + 1, locate && ((at) => locate(position + 2 + at)))}</strong>`,
 					close + 2 - position
 				);
 				continue;
@@ -172,7 +210,7 @@ function renderInline(source: string, attachments: Attachments, depth = 0): stri
 				!/^\s|\s$/.test(source.slice(position + 1, close))
 			) {
 				emit(
-					`<em>${renderInline(source.slice(position + 1, close), attachments, depth + 1)}</em>`,
+					`<em>${renderInline(source.slice(position + 1, close), attachments, depth + 1, locate && ((at) => locate(position + 1 + at)))}</em>`,
 					close + 1 - position
 				);
 				continue;
@@ -216,12 +254,58 @@ const startsBlock = (line: string) =>
 		listMarker(line)
 	);
 
-function renderBlocks(lines: string[], attachments: Attachments, depth = 0): string {
-	if (depth > 16) return `<p>${escapeHtml(lines.join('\n')).replace(/\n/g, '<br>')}</p>`;
+type SourceLine = { text: string; start: number };
+export type MarkdownBlock = { start: number; end: number; html: string };
+const trimLine = (line: SourceLine, count: number): SourceLine => ({
+	text: line.text.slice(count),
+	start: line.start + count
+});
+function renderBlocks(
+	lines: SourceLine[],
+	attachments: Attachments,
+	depth = 0,
+	imagePositions = false,
+	onBlock?: (block: MarkdownBlock) => void
+): string {
+	const inline = (parts: SourceLine[]) => {
+		const locate = (position: number) => {
+			for (const part of parts) {
+				if (position <= part.text.length) return part.start + position;
+				position -= part.text.length + 1;
+			}
+			return -1;
+		};
+		return renderInline(
+			parts.map((part) => part.text).join('\n'),
+			attachments,
+			0,
+			imagePositions ? locate : undefined
+		);
+	};
+	if (depth > 16)
+		return `<p>${escapeHtml(lines.map((line) => line.text).join('\n')).replace(/\n/g, '<br>')}</p>`;
 	let html = '',
 		index = 0;
+	const htmlBlocks: string[] = [];
+	let blockStart = 0;
+	const finishBlock = () => {
+		if (!onBlock || !html) return;
+		let last = index - 1;
+		while (last > blockStart && !lines[last].text.trim()) last--;
+		// Keep blocks separate until the final join. Slicing an ever-growing HTML
+		// string repeatedly flattens every earlier embedded image's data URL.
+		htmlBlocks.push(html);
+		onBlock({
+			start: lines[blockStart].start,
+			end: lines[last].start + lines[last].text.length,
+			html
+		});
+		html = '';
+	};
 	while (index < lines.length) {
-		const line = lines[index];
+		finishBlock();
+		blockStart = index;
+		const line = lines[index].text;
 		if (!line.trim()) {
 			index++;
 			continue;
@@ -231,7 +315,8 @@ function renderBlocks(lines: string[], attachments: Attachments, depth = 0): str
 			const code = [];
 			index++;
 			const closing = new RegExp(`^\\s{0,3}${fence[1][0]}{${fence[1].length},}\\s*$`);
-			while (index < lines.length && !closing.test(lines[index])) code.push(lines[index++]);
+			while (index < lines.length && !closing.test(lines[index].text))
+				code.push(lines[index++].text);
 			if (index < lines.length) index++;
 			const language = fence[2].trim().split(/\s+/)[0];
 			html += `<pre><code${/^[a-zA-Z0-9_+-]+$/.test(language) ? ` class="language-${escapeHtml(language)}"` : ''}>${escapeHtml(code.join('\n'))}</code></pre>`;
@@ -240,6 +325,7 @@ function renderBlocks(lines: string[], attachments: Attachments, depth = 0): str
 		if (/^\s*\$\$/.test(line)) {
 			const remaining = lines
 				.slice(index)
+				.map((line) => line.text)
 				.join('\n')
 				.replace(/^\s*\$\$/, '');
 			const close = remaining.indexOf('$$');
@@ -256,15 +342,17 @@ function renderBlocks(lines: string[], attachments: Attachments, depth = 0): str
 		const heading = /^\s{0,3}(#{1,6})\s+(.+?)(?:\s+#+\s*)?$/.exec(line);
 		if (heading) {
 			const level = heading[1].length;
-			html += `<h${level}>${renderInline(heading[2], attachments)}</h${level}>`;
+			html += `<h${level}>${inline([{ text: heading[2], start: lines[index].start + line.indexOf(heading[2], heading[1].length) }])}</h${level}>`;
 			index++;
 			continue;
 		}
 		if (/^\s{0,3}>/.test(line)) {
 			const quoted = [];
-			while (index < lines.length && /^\s{0,3}>/.test(lines[index]))
-				quoted.push(lines[index++].replace(/^\s{0,3}> ?/, ''));
-			html += `<blockquote>${renderBlocks(quoted, attachments, depth + 1)}</blockquote>`;
+			while (index < lines.length && /^\s{0,3}>/.test(lines[index].text)) {
+				const line = lines[index++];
+				quoted.push(trimLine(line, /^\s{0,3}> ?/.exec(line.text)![0].length));
+			}
+			html += `<blockquote>${renderBlocks(quoted, attachments, depth + 1, imagePositions)}</blockquote>`;
 			continue;
 		}
 		const first = listMarker(line);
@@ -276,51 +364,64 @@ function renderBlocks(lines: string[], attachments: Attachments, depth = 0): str
 					: '';
 			html += `<${tag}${start}>`;
 			while (index < lines.length) {
-				const marker = listMarker(lines[index]);
+				const marker = listMarker(lines[index].text);
 				if (!marker || marker.indent !== first.indent || marker.ordered !== first.ordered) break;
-				const item = [marker.text];
+				const item = [trimLine(lines[index], lines[index].text.length - marker.text.length)];
 				index++;
 				while (index < lines.length) {
-					if (!lines[index].trim()) {
+					if (!lines[index].text.trim()) {
 						let next = index + 1;
-						while (next < lines.length && !lines[next].trim()) next++;
-						if (next === lines.length || indentation(lines[next]) <= first.indent) {
+						while (next < lines.length && !lines[next].text.trim()) next++;
+						if (next === lines.length || indentation(lines[next].text) <= first.indent) {
 							index = next;
 							break;
 						}
-						item.push('');
+						item.push({ text: '', start: lines[index].start });
 						index++;
 						continue;
 					}
-					if (indentation(lines[index]) <= first.indent) break;
-					item.push(stripIndent(lines[index++], first.indent + 2));
+					if (indentation(lines[index].text) <= first.indent) break;
+					const nested = lines[index++];
+					const text = stripIndent(nested.text, first.indent + 2);
+					item.push(trimLine(nested, nested.text.length - text.length));
 				}
-				const checkbox = /^\[([ xX])\]\s*(.*)$/.exec(item[0]);
-				if (checkbox) item[0] = checkbox[2];
+				const checkbox = /^\[([ xX])\]\s*(.*)$/.exec(item[0].text);
+				if (checkbox) item[0] = trimLine(item[0], item[0].text.length - checkbox[2].length);
 				const checked = checkbox && checkbox[1].toLowerCase() === 'x';
-				const content = renderBlocks(item, attachments, depth + 1);
+				const content = renderBlocks(item, attachments, depth + 1, imagePositions);
 				html += `<li${checkbox ? ' class="task-item"' : ''}>${checkbox ? `<input type="checkbox" disabled${checked ? ' checked' : ''} aria-label="${checked ? 'Completed' : 'Not completed'}">` : ''}${content}</li>`;
 			}
 			html += `</${tag}>`;
 			continue;
 		}
-		const paragraph = [line];
+		const paragraph = [lines[index]];
 		index++;
-		while (index < lines.length && lines[index].trim() && !startsBlock(lines[index]))
+		while (index < lines.length && lines[index].text.trim() && !startsBlock(lines[index].text))
 			paragraph.push(lines[index++]);
-		html += `<p>${renderInline(paragraph.join('\n'), attachments)}</p>`;
+		html += `<p>${inline(paragraph)}</p>`;
 	}
-	return html;
+	finishBlock();
+	return onBlock ? htmlBlocks.join('') : html;
 }
 
-export function renderMarkdown(source: string, attachments: Attachments = {}): string {
-	const normalized = String(source ?? '')
-		.replace(/\r\n?/g, '\n')
-		.replace(/\u0000/g, '');
-	return normalized.trim()
+export function renderMarkdown(
+	source: string,
+	attachments: Attachments = {},
+	imagePositions = false,
+	onBlock?: (block: MarkdownBlock) => void
+): string {
+	const original = String(source ?? '');
+	const lines: SourceLine[] = [];
+	for (const match of original.matchAll(/([^\r\n]*)(?:\r\n|\r|\n|$)/g)) {
+		lines.push({ text: match[1].replace(/\u0000/g, ''), start: match.index });
+	}
+	return original.trim()
 		? renderBlocks(
-				normalized.split('\n'),
-				attachments && typeof attachments === 'object' ? attachments : {}
+				lines,
+				attachments && typeof attachments === 'object' ? attachments : {},
+				0,
+				imagePositions && !original.includes('\u0000'),
+				onBlock
 			)
 		: '';
 }
@@ -383,7 +484,16 @@ export function insertText(
 	const insertion = String(text ?? '');
 	const start = textarea.selectionStart ?? textarea.value.length;
 	const end = textarea.selectionEnd ?? start;
-	textarea.focus();
+	textarea.focus({ preventScroll: true });
+	const allowed = textarea.dispatchEvent(
+		new InputEvent('beforeinput', {
+			bubbles: true,
+			cancelable: true,
+			inputType: 'insertReplacementText',
+			data: insertion
+		})
+	);
+	if (!allowed) return null;
 	textarea.setRangeText(insertion, start, end, 'end');
 	if (typeof options.selectionStart === 'number' && Number.isFinite(options.selectionStart)) {
 		const offset = Math.max(0, Math.min(insertion.length, options.selectionStart));

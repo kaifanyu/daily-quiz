@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import type { PageData } from './$types';
 	import type { ChoiceId, McqAnswers, ShortAnswers } from '$lib/types/quiz';
 	import McqCard from '$lib/components/quiz/McqCard.svelte';
@@ -56,7 +57,7 @@
 				const body = (await res.json().catch(() => ({}))) as { message?: string };
 				throw new Error(body.message || `Submission failed (${res.status}).`);
 			}
-			await goto(`/quiz/${quiz.id}/results`);
+			await goto(resolve('/quiz/[id]/results', { id: quiz.id }));
 		} catch (e) {
 			errorMsg = e instanceof Error ? e.message : 'Something went wrong submitting your answers.';
 			submitting = false;
@@ -66,13 +67,25 @@
 
 {#if submitting}
 	<div class="flex min-h-[60vh] flex-col items-center justify-center gap-5 text-center">
-		<svg class="animate-spin text-primary" width="40" height="40" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+		<svg
+			class="animate-spin text-primary"
+			width="40"
+			height="40"
+			viewBox="0 0 24 24"
+			fill="none"
+			aria-hidden="true"
+		>
 			<circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" opacity="0.2" />
-			<path d="M12 2a10 10 0 0 1 10 10" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+			<path
+				d="M12 2a10 10 0 0 1 10 10"
+				stroke="currentColor"
+				stroke-width="3"
+				stroke-linecap="round"
+			/>
 		</svg>
 		<div>
-			<p class="text-lg font-semibold text-foreground">Evaluating your answers…</p>
-			<p class="mt-1 text-sm text-muted">Grading your multiple-choice answers.</p>
+			<p class="text-lg font-semibold text-foreground">Saving your answers…</p>
+			<p class="mt-1 text-sm text-muted">Preparing your answer review.</p>
 		</div>
 	</div>
 {:else}
@@ -85,8 +98,8 @@
 			{/each}
 		</div>
 		<p class="mt-4 max-w-2xl text-sm leading-relaxed text-muted">
-			Answer all questions, then submit once at the bottom. Correct answers, explanations,
-			and the model's ideal short answers are revealed only after you submit.
+			Write one short paragraph per question, then submit at the bottom to compare your responses
+			with the model answers.
 		</p>
 	</div>
 
@@ -95,28 +108,32 @@
 	{/if}
 
 	<!-- Section 1: Multiple choice -->
-	<section class="mb-10">
-		<div class="mb-4 flex items-baseline justify-between">
-			<h2 class="text-lg font-semibold text-foreground">Section 1 · Multiple choice</h2>
-			<span class="text-sm text-muted">{mcqAnswered}/{quiz.mcq_questions.length} answered</span>
-		</div>
-		<div class="space-y-4">
-			{#each quiz.mcq_questions as q, i (q.id)}
-				<McqCard
-					question={q}
-					index={i + 1}
-					selected={mcqAnswers[q.id] ?? null}
-					onselect={(choice) => selectMcq(q.id, choice)}
-				/>
-			{/each}
-		</div>
-	</section>
+	{#if quiz.mcq_questions.length > 0}
+		<section class="mb-10">
+			<div class="mb-4 flex items-baseline justify-between">
+				<h2 class="text-lg font-semibold text-foreground">Multiple choice · archived format</h2>
+				<span class="text-sm text-muted">{mcqAnswered}/{quiz.mcq_questions.length} answered</span>
+			</div>
+			<div class="space-y-4">
+				{#each quiz.mcq_questions as q, i (q.id)}
+					<McqCard
+						question={q}
+						index={i + 1}
+						selected={mcqAnswers[q.id] ?? null}
+						onselect={(choice) => selectMcq(q.id, choice)}
+					/>
+				{/each}
+			</div>
+		</section>
+	{/if}
 
 	<!-- Section 2: Short answer -->
 	<section class="mb-28">
 		<div class="mb-4 flex items-baseline justify-between">
-			<h2 class="text-lg font-semibold text-foreground">Section 2 · Short answer</h2>
-			<span class="text-sm text-muted">{saAnswered}/{quiz.short_answer_questions.length} answered</span>
+			<h2 class="text-lg font-semibold text-foreground">Short answers</h2>
+			<span class="text-sm text-muted"
+				>{saAnswered}/{quiz.short_answer_questions.length} answered</span
+			>
 		</div>
 		<div class="space-y-4">
 			{#each quiz.short_answer_questions as q, i (q.id)}
@@ -134,11 +151,16 @@
 	<div class="sticky bottom-4 z-30">
 		{#if confirmOpen}
 			<div class="mb-3">
-				<Alert tone="warning" title={`${unanswered} question${unanswered === 1 ? '' : 's'} unanswered`}>
+				<Alert
+					tone="warning"
+					title={`${unanswered} question${unanswered === 1 ? '' : 's'} unanswered`}
+				>
 					<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
 						<span>You can submit anyway — this is for learning, not scoring.</span>
 						<div class="flex gap-2">
-							<Button variant="secondary" size="sm" onclick={() => (confirmOpen = false)}>Keep working</Button>
+							<Button variant="secondary" size="sm" onclick={() => (confirmOpen = false)}
+								>Keep working</Button
+							>
 							<Button size="sm" onclick={doSubmit}>Submit anyway</Button>
 						</div>
 					</div>

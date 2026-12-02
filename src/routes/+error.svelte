@@ -16,6 +16,8 @@
 		{/if}
 	</p>
 	<div class="mt-6 flex gap-3">
+		{#if page.status !== 404}<Button onclick={() => window.location.reload()}>Try again</Button
+			>{/if}
 		<Button href="/">Back to Labbook</Button>
 		<Button href="/daily-quiz" variant="secondary">Daily Quiz</Button>
 	</div>

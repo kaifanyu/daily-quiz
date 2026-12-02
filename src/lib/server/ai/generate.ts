@@ -1,28 +1,12 @@
 import type OpenAI from 'openai';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type {
-	Difficulty,
-	MCQQuestion,
-	Quiz,
-	SelectedTopic,
-	ShortAnswerQuestion
-} from '$lib/types/quiz';
+import type { Difficulty, Quiz, SelectedTopic } from '$lib/types/quiz';
+import { isCppTopic, QUIZ_REQUIREMENTS, SHORT_ANSWER_COUNT } from '$lib/quiz-format';
 import { chatJSON } from './openai';
-import {
-	aiMcqBatchSchema,
-	aiShortAnswerBatchSchema,
-	type AiMcq,
-	type AiShortAnswer
-} from './schemas';
+import { aiShortAnswerBatchSchema } from './schemas';
 import { loadPrompt } from './prompts';
 import { buildSourceContext } from './context';
 import { getContextSources } from '$lib/server/supabase/repo';
-
-const MCQ_TARGET = 30;
-const MCQ_BATCH = 15;
-const MCQ_MAX_BATCHES = 4;
-const SHORT_ANSWER_TARGET = 10;
-const MIN_CODING_QUESTIONS = 2;
 
 export interface GenerateDeps {
 	client: OpenAI;
@@ -33,35 +17,23 @@ export interface GenerateDeps {
 export interface GenerateOptions {
 	topics: string[];
 	difficulty: Difficulty;
-	/**
-	 * Optional rich detail for each topic (from the weighted topic bank). When
-	 * present, it steers generation toward specific facets/angles; otherwise the
-	 * plain `topics` names are used.
-	 */
 	topicDetails?: SelectedTopic[];
 }
 
-type GenOptionsWithContext = GenerateOptions & { contextText: string };
-
-/**
- * Renders the topic list for a prompt. With bank detail it produces a steered,
- * one-line-per-topic block (facets, angle, reinforcement, personal note);
- * otherwise a plain comma-separated list of names.
- */
 function renderTopics(topics: string[], details?: SelectedTopic[]): string {
-	if (!details || details.length === 0) return topics.join(', ');
+	if (!details?.length) {
+		return topics.map((topic) => (isCppTopic(topic) ? 'C++ fundamentals' : topic)).join(', ');
+	}
 	return details
-		.map((d) => {
+		.map((topic) => {
+			if (isCppTopic(`${topic.name} ${topic.category}`)) return '- C++ fundamentals';
 			const bits: string[] = [];
-			if (d.subtopics?.length) bits.push(`focus facets: ${d.subtopics.join(', ')}`);
-			if (d.angle) bits.push(`angle: ${d.angle}`);
-			if (d.keep_getting_wrong?.length)
-				bits.push(
-					`reinforce (learner keeps getting these wrong): ${d.keep_getting_wrong.join(', ')}`
-				);
-			if (d.personal_note) bits.push(`context: ${d.personal_note}`);
-			const suffix = bits.length > 0 ? ` — ${bits.join('; ')}` : '';
-			return `- ${d.name} [${d.category}]${suffix}`;
+			if (topic.subtopics?.length) bits.push(`focus facets: ${topic.subtopics.join(', ')}`);
+			if (topic.angle) bits.push(`angle: ${topic.angle}`);
+			if (topic.keep_getting_wrong?.length)
+				bits.push(`reinforce: ${topic.keep_getting_wrong.join(', ')}`);
+			if (topic.personal_note) bits.push(`context: ${topic.personal_note}`);
+			return `- ${topic.name} [${topic.category}]${bits.length ? ` — ${bits.join('; ')}` : ''}`;
 		})
 		.join('\n');
 }
@@ -71,156 +43,7 @@ export interface GenerateResult {
 	sourceContextSummary: string | null;
 }
 
-const contextBlock = (text: string) =>
-	text ? `\nSource material to ground relevant questions (use where appropriate):\n${text}\n` : '';
-
-const MCQ_SHAPE = `Return a single JSON object of exactly this shape:
-{
-  "questions": [
-    {
-      "question": "string",
-      "choices": [
-        { "id": "A", "text": "string" },
-        { "id": "B", "text": "string" },
-        { "id": "C", "text": "string" },
-        { "id": "D", "text": "string" }
-      ],
-      "correct_choice_id": "A" | "B" | "C" | "D",
-      "explanation": "string",
-      "topic_tags": ["string"]
-    }
-  ]
-}
-Every question MUST have exactly 4 choices with ids A, B, C, D.`;
-
-function mcqUserPrompt(opts: {
-	count: number;
-	topics: string[];
-	topicDetails?: SelectedTopic[];
-	difficulty: Difficulty;
-	contextText: string;
-	usedStems: string[];
-}): string {
-	const used =
-		opts.usedStems.length > 0
-			? `\nDo NOT duplicate or trivially rephrase these already-used questions:\n- ${opts.usedStems.join('\n- ')}\n`
-			: '';
-	return `Generate exactly ${opts.count} hard, interview-level multiple-choice questions.
-Topics to draw from (distribute roughly evenly, do not cluster):
-${renderTopics(opts.topics, opts.topicDetails)}
-Difficulty: ${opts.difficulty}.
-${contextBlock(opts.contextText)}${used}
-${MCQ_SHAPE}`;
-}
-
-function shortAnswerUserPrompt(opts: {
-	count: number;
-	codingCount: number;
-	topics: string[];
-	topicDetails?: SelectedTopic[];
-	difficulty: Difficulty;
-	contextText: string;
-}): string {
-	return `Generate exactly ${opts.count} hard, interview-level short-answer questions, each answerable in roughly one paragraph.
-Topics to draw from:
-${renderTopics(opts.topics, opts.topicDetails)}
-Difficulty: ${opts.difficulty}.
-At least ${opts.codingCount} of these MUST be coding-related (writing code, debugging, reasoning about code, C++ behavior, concurrency, mutexes, deadlocks, or memory management) and have "is_coding_question": true.
-${contextBlock(opts.contextText)}
-Return a single JSON object of exactly this shape:
-{
-  "questions": [
-    {
-      "question": "string",
-      "ideal_answer": "string (a thorough model answer)",
-      "rubric_notes": ["string (specific points a strong answer must hit)"],
-      "topic_tags": ["string"],
-      "is_coding_question": true
-    }
-  ]
-}`;
-}
-
-async function generateMcqs(deps: GenerateDeps, system: string, opts: GenOptionsWithContext) {
-	const collected: AiMcq[] = [];
-	const usedStems: string[] = [];
-
-	for (let batch = 0; batch < MCQ_MAX_BATCHES && collected.length < MCQ_TARGET; batch++) {
-		const need = Math.min(MCQ_BATCH, MCQ_TARGET - collected.length);
-		const result = await chatJSON(deps.client, {
-			model: deps.model,
-			schema: aiMcqBatchSchema,
-			system,
-			temperature: 0.8,
-			maxTokens: 12000,
-			label: 'MCQ generation',
-			user: mcqUserPrompt({ ...opts, count: need, contextText: opts.contextText, usedStems })
-		});
-		if (result.questions.length === 0) break;
-		for (const q of result.questions) {
-			if (collected.length >= MCQ_TARGET) break;
-			collected.push(q);
-			usedStems.push(q.question.slice(0, 90));
-		}
-	}
-
-	if (collected.length === 0) {
-		throw new Error('MCQ generation produced no questions.');
-	}
-	return collected;
-}
-
-async function generateShortAnswers(
-	deps: GenerateDeps,
-	system: string,
-	opts: GenOptionsWithContext
-) {
-	const result = await chatJSON(deps.client, {
-		model: deps.model,
-		schema: aiShortAnswerBatchSchema,
-		system,
-		temperature: 0.8,
-		maxTokens: 6000,
-		label: 'short-answer generation',
-		user: shortAnswerUserPrompt({
-			...opts,
-			count: SHORT_ANSWER_TARGET,
-			codingCount: MIN_CODING_QUESTIONS,
-			contextText: opts.contextText
-		})
-	});
-
-	let questions: AiShortAnswer[] = result.questions.slice(0, SHORT_ANSWER_TARGET);
-
-	// Guarantee at least one coding question even if the model didn't flag any.
-	if (!questions.some((q) => q.is_coding_question)) {
-		const top = await chatJSON(deps.client, {
-			model: deps.model,
-			schema: aiShortAnswerBatchSchema,
-			system,
-			temperature: 0.8,
-			maxTokens: 2000,
-			label: 'coding short-answer top-up',
-			user: shortAnswerUserPrompt({
-				...opts,
-				count: 1,
-				codingCount: 1,
-				contextText: opts.contextText
-			})
-		});
-		const coding = top.questions.find((q) => q.is_coding_question) ?? top.questions[0];
-		if (coding) {
-			coding.is_coding_question = true;
-			if (questions.length >= SHORT_ANSWER_TARGET) questions[questions.length - 1] = coding;
-			else questions.push(coding);
-		}
-	}
-
-	if (questions.length === 0) throw new Error('Short-answer generation produced no questions.');
-	return questions;
-}
-
-/** Orchestrates the full split generation and assembles a Quiz with stable ids. */
+/** Generate one validated batch of paragraph-answer questions. */
 export async function generateQuiz(
 	deps: GenerateDeps,
 	options: GenerateOptions
@@ -230,45 +53,59 @@ export async function generateQuiz(
 		getContextSources(deps.db)
 	]);
 	const { contextText, contextSummary } = buildSourceContext(sources);
-	const withContext = { ...options, contextText } as GenerateOptions & { contextText: string };
-
-	// Sequential to keep within Worker subrequest/concurrency comfort zones and to
-	// feed MCQ stems forward for de-duplication.
-	const mcqs = await generateMcqs(deps, quizSystem, withContext);
-	const shorts = await generateShortAnswers(deps, quizSystem, withContext);
-
-	const mcq_questions: MCQQuestion[] = mcqs.map((q, i) => ({
-		id: `m${i + 1}`,
-		question: q.question,
-		choices: q.choices,
-		correct_choice_id: q.correct_choice_id,
-		explanation: q.explanation,
-		topic_tags: q.topic_tags
-	}));
-
-	const short_answer_questions: ShortAnswerQuestion[] = shorts.map((q, i) => ({
-		id: `s${i + 1}`,
-		question: q.question,
-		ideal_answer: q.ideal_answer,
-		rubric_notes: q.rubric_notes,
-		topic_tags: q.topic_tags,
-		is_coding_question: q.is_coding_question ?? false
-	}));
+	const result = await chatJSON(deps.client, {
+		model: deps.model,
+		schema: aiShortAnswerBatchSchema,
+		// Saved prompts may still request MCQs or advanced coding; app rules win.
+		system: `${quizSystem}\n\n${QUIZ_REQUIREMENTS}`,
+		temperature: 0.8,
+		maxTokens: 6000,
+		label: 'short-answer generation',
+		user: `Generate exactly ${SHORT_ANSWER_COUNT} short-answer questions, each answerable in one short paragraph.
+Topics to draw from (distribute across the requested mix):
+${renderTopics(options.topics, options.topicDetails)}
+Difficulty for topics other than C++: ${options.difficulty}. C++ is always beginner fundamentals.
+${contextText ? `\nSource material to ground relevant questions:\n${contextText}\n` : ''}
+Return a single JSON object of exactly this shape:
+{
+  "questions": [
+    {
+      "question": "string",
+      "ideal_answer": "string (a concise model paragraph)",
+      "rubric_notes": ["string (specific points a strong answer must hit)"],
+      "topic_tags": ["string"],
+      "is_coding_question": false
+    }
+  ]
+}`
+	});
 
 	const now = new Date();
 	const quiz: Quiz = {
 		id: crypto.randomUUID(),
 		created_at: now.toISOString(),
 		title: `Daily Learning Quiz — ${now.toLocaleDateString('en-US', {
+			timeZone: 'America/New_York',
 			year: 'numeric',
 			month: 'long',
 			day: 'numeric'
 		})}`,
-		topics: options.topics,
+		topics: [
+			...new Set(
+				options.topics.map((topic) => {
+					const detail = options.topicDetails?.find((item) => item.name === topic);
+					return isCppTopic(`${topic} ${detail?.category ?? ''}`) ? 'C++ fundamentals' : topic;
+				})
+			)
+		],
 		difficulty: options.difficulty,
-		mcq_questions,
-		short_answer_questions
+		// Retain the storage shape so historical quizzes remain readable.
+		mcq_questions: [],
+		short_answer_questions: result.questions.map((question, index) => ({
+			...question,
+			id: `s${index + 1}`,
+			is_coding_question: false
+		}))
 	};
-
 	return { quiz, sourceContextSummary: contextSummary };
 }

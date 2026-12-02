@@ -2,18 +2,25 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import {
+	addPin,
+	boardPins,
 	cardBounds,
+	cardsInBox,
 	emptyBoard,
 	fitCamera,
 	makeCard,
 	moveCards,
+	movePin,
 	parseBoard,
 	pinAtPoint,
 	pinPoint,
 	readBoardBackup,
 	resizeCards,
+	removeCards,
 	safeUrl,
 	serializeBoardBackup,
+	selectionBox,
+	splitThread,
 	threadPath,
 	zoomAt
 } from './board.ts';
@@ -55,6 +62,32 @@ test('image-heavy exports above 30 MB can be imported without losing images', as
 	const file = new File([serializeBoardBackup(board)], 'large-board.json');
 	assert.ok(file.size > 30 * 1024 * 1024);
 	assert.deepEqual(await readBoardBackup(file), board);
+});
+
+test('writing content and embedded images round-trip while unsafe image attachments are rejected', async () => {
+	const board = connectedBoard();
+	board.cards[1].text = '# Notes\n\n$E = mc^2$\n\n![Diagram](attachment:diagram)';
+	board.cards[1].attachments = {
+		diagram: { name: 'Diagram', mime: 'image/png', data: 'data:image/png;base64,aGVsbG8=' }
+	};
+	assert.deepEqual(
+		await readBoardBackup(new File([serializeBoardBackup(board)], 'writing.json')),
+		board
+	);
+	for (const data of [
+		'javascript:alert(1)',
+		'data:image/svg+xml;base64,PHN2Zz4=',
+		'https://example.com/image.png'
+	]) {
+		const invalid = structuredClone(board);
+		invalid.cards[1].attachments.diagram.data = data;
+		assert.throws(() => parseBoard(invalid));
+	}
+	const tooMany = structuredClone(board);
+	tooMany.cards[1].attachments = Object.fromEntries(
+		Array.from({ length: 21 }, (_, i) => [`image-${i}`, board.cards[1].attachments.diagram])
+	);
+	assert.throws(() => parseBoard(tooMany));
 });
 
 test('backup files accept a UTF-8 BOM and reject malformed or incompatible data', async () => {
@@ -230,4 +263,95 @@ test('only complete HTTP(S) source links are accepted', () => {
 	])
 		assert.equal(safeUrl(value), null);
 	assert.equal(safeUrl('https://arxiv.org/abs/1706.03762'), 'https://arxiv.org/abs/1706.03762');
+});
+
+test('marquee selection works in either direction, intersects cards and excludes distant cards', () => {
+	const cards = [
+		{ ...makeCard('note', { x: 0, y: 0 }), x: -100, y: -80 },
+		{ ...makeCard('paper', { x: 0, y: 0 }), x: 300, y: 40 },
+		{ ...makeCard('image', { x: 0, y: 0 }), x: 900, y: 900 }
+	];
+	const a = { x: -120, y: -100 },
+		b = { x: 320, y: 100 };
+	assert.deepEqual(selectionBox(a, b), selectionBox(b, a));
+	assert.deepEqual(cardsInBox(cards, selectionBox(b, a)), [cards[0].id, cards[1].id]);
+	assert.deepEqual(cardsInBox(cards, selectionBox({ x: 600, y: 600 }, { x: 700, y: 700 })), []);
+});
+
+test('multiple pins on one card connect independently and survive backups, moving and resizing', async () => {
+	const board = connectedBoard();
+	const [a, b] = board.cards;
+	const first = addPin(board, { x: a.x + a.width * 0.2, y: a.y + a.height }, a.id);
+	const second = addPin(board, { x: a.x + a.width * 0.8, y: a.y + a.height }, a.id);
+	board.threads.push(
+		{ id: 'branch-1', from: first, to: b.id },
+		{ id: 'branch-2', from: second, to: b.id }
+	);
+	// Two pins on the same card may also connect to each other.
+	board.threads.push({ id: 'same-card', from: first, to: second });
+	const original = boardPins(board);
+	const bounds = cardBounds(board.cards);
+	board.cards = resizeCards(moveCards(board.cards, { x: 50, y: 90 }), 1.5);
+	for (const pin of boardPins(board)) {
+		const before = original.find((item) => item.id === pin.id);
+		assert.ok(Math.abs(pin.point.x - (bounds.x + 50 + (before.point.x - bounds.x) * 1.5)) < 1e-9);
+		assert.ok(Math.abs(pin.point.y - (bounds.y + 90 + (before.point.y - bounds.y) * 1.5)) < 1e-9);
+	}
+	assert.deepEqual(
+		await readBoardBackup(new File([serializeBoardBackup(board)], 'pins.json')),
+		board
+	);
+});
+
+test('thread junctions join other threads; deleting a card removes only its own pins and incident segments', () => {
+	const board = connectedBoard();
+	const [a, b] = board.cards;
+	const pin = addPin(board, { x: a.x + 30, y: a.y + 100 }, a.id);
+	const junction = splitThread(board, 'thread-1', { x: 200, y: 200 });
+	board.threads.push({ id: 'branch', from: pin, to: junction });
+	assert.equal(
+		board.threads.filter((thread) => thread.from === junction || thread.to === junction).length,
+		3
+	);
+	movePin(board, pin, { x: a.x - 100, y: a.y + a.height + 100 });
+	assert.deepEqual(
+		board.pins.find((item) => item.id === pin),
+		{ id: pin, cardId: a.id, x: 0, y: 1 }
+	);
+	movePin(board, junction, { x: 250, y: -50 });
+	assert.deepEqual(boardPins(board).find((pin) => pin.id === junction).point, { x: 250, y: -50 });
+	parseBoard(board);
+	removeCards(board, [a.id]);
+	assert.equal(board.pins.length, 1);
+	assert.equal(board.pins[0].id, junction);
+	assert.equal(board.threads.length, 1);
+	assert.equal(board.threads[0].to, b.id);
+	parseBoard(board);
+});
+
+test('pin validation rejects orphan attachments, ID collisions, out-of-card pins and duplicate pin connections', () => {
+	for (const corrupt of [
+		(board) => {
+			board.pins[0].cardId = 'missing';
+		},
+		(board) => {
+			board.pins[0].x = 1.1;
+		},
+		(board) => {
+			board.pins[0].id = board.cards[0].id;
+		},
+		(board) => {
+			board.pins.push({ ...board.pins[0] });
+		},
+		(board) => {
+			board.threads.push({ ...board.threads.at(-1), id: 'duplicate' });
+		}
+	]) {
+		const board = connectedBoard();
+		const card = board.cards[0];
+		const pin = addPin(board, { x: card.x + 50, y: card.y + 50 }, card.id);
+		board.threads.push({ id: 'added', from: pin, to: board.cards[1].id });
+		corrupt(board);
+		assert.throws(() => parseBoard(board));
+	}
 });

@@ -33,7 +33,7 @@ async function removeRetiredLock(path: string, owner: string): Promise<void> {
 	await unlink(join(path, owner)).catch(() => {});
 	await rmdir(path).catch(() => {});
 }
-async function acquireLock(dir: string): Promise<() => Promise<void>> {
+export async function acquireLock(dir: string): Promise<() => Promise<void>> {
 	const lock = join(dir, '.save-lock');
 	const token = crypto.randomUUID(),
 		owner = `owner-${process.pid}-${token}`;

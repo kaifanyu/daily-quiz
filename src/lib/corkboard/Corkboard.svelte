@@ -1,52 +1,90 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { resolve } from '$app/paths';
 	import { SvelteMap } from 'svelte/reactivity';
 	import Icon from './Icon.svelte';
+	import WritingCard from './WritingCard.svelte';
+	import MarkdownContent from './MarkdownContent.svelte';
+	import { loadKatex } from '$lib/labbook/editor';
+	import { boardContent, MAX_BOARD_BYTES, type PublishedBoard } from './published';
+	import { loadWebsiteDraft, saveWebsiteDraft } from './draft';
 	import {
 		COLORS,
 		MAX_CARDS,
+		MAX_PINS,
+		MAX_THREADS,
 		MAX_ZOOM,
 		MIN_ZOOM,
 		cardBounds,
+		addPin,
+		boardPins,
+		cardsInBox,
 		emptyBoard,
 		fitCamera,
 		loadBoard,
 		makeCard,
 		moveCards,
-		pinAtPoint,
-		pinPoint,
+		movePin,
 		readBoardBackup,
 		resizeCards,
+		removeCards,
 		safeUrl,
-		saveBoard,
 		serializeBoardBackup,
+		selectionBox,
+		splitThread,
 		threadPath,
 		zoomAt,
 		type Board,
 		type BoardCard,
 		type CardKind,
+		type PinAnchor,
+		type WritingChange,
 		type Point
 	} from './board';
 	import './corkboard.css';
+	let {
+		published,
+		boardId = 'default',
+		loadError = ''
+	}: { published: PublishedBoard | null; boardId?: string; loadError?: string } = $props();
+	// Keep queued/unmount saves tied to this editor even as route props are replaced.
+	// svelte-ignore state_referenced_locally
+	const draftId = boardId;
+	// This editor is remounted when the route's published revision changes.
+	// svelte-ignore state_referenced_locally
+	let revision = $state(published?.revision ?? 0);
+	// svelte-ignore state_referenced_locally
+	let websiteRevision = published?.revision ?? 0;
+	// svelte-ignore state_referenced_locally
+	let publishedContent = $state(published ? boardContent(published.board) : '');
+	let websiteSaving = $state(false);
+	let websiteError = $state('');
+	let recovery = $state<PublishedBoard | null>(null);
+	let preserveRecovery = false;
 
 	type Tool = 'select' | 'hand' | 'note' | 'thread';
 	type Gesture = {
-		kind: 'pan' | 'move' | 'resize' | 'thread' | 'pin';
+		kind: 'pan' | 'move' | 'resize' | 'thread' | 'pin' | 'marquee';
 		pointer: number;
 		start: Point;
 		origin: Point;
 		before: Board;
 		cardId?: string;
+		pinId?: string;
 		cardIds: string[];
+		additive: boolean;
 		moved: boolean;
 	};
-	let board = $state<Board>(emptyBoard());
+	// svelte-ignore state_referenced_locally
+	let board = $state<Board>(published ? structuredClone(published.board) : emptyBoard());
+	const websiteDirty = $derived(boardContent(board) !== publishedContent);
 	let loaded = $state(false);
 	let status = $state('Loading board…');
 	let error = $state('');
 	let tool = $state<Tool>('select');
 	let selectedIds = $state<string[]>([]);
 	let selectedThread = $state<string | null>(null);
+	let selectedPin = $state<string | null>(null);
 	let connectFrom = $state<string | null>(null);
 	let pointer = $state<Point>({ x: 0, y: 0 });
 	let gesture = $state<Gesture | null>(null);
@@ -54,6 +92,8 @@
 	let past = $state.raw<Board[]>([]);
 	let future = $state.raw<Board[]>([]);
 	let editorId = $state<string | null>(null);
+	let writingId = $state<string | null>(null);
+	let mathReady = $state(false);
 	let draft = $state({
 		title: '',
 		text: '',
@@ -70,6 +110,8 @@
 	let saveQueue = Promise.resolve();
 	let saveVersion = 0;
 	let wheelTimer: ReturnType<typeof setTimeout> | undefined;
+	let writingTimer: ReturnType<typeof setTimeout> | undefined;
+	let writingBatchId: string | null = null;
 	let disposed = false;
 	const touches = new SvelteMap<number, Point>();
 	let pinch: { distance: number; center: Point; camera: Board['camera'] } | null = null;
@@ -79,20 +121,26 @@
 	const selectedCard = $derived(selectedCards.length === 1 ? selectedCards[0] : undefined);
 	const selectionBounds = $derived(selectedCards.length > 1 ? cardBounds(selectedCards) : null);
 	const editingCard = $derived(board.cards.find((card) => card.id === editorId));
-	const sourceCard = $derived(board.cards.find((card) => card.id === connectFrom));
 	const cardMap = $derived(new Map(board.cards.map((card) => [card.id, card])));
+	const pins = $derived(boardPins(board));
+	const pinMap = $derived(new Map(pins.map((pin) => [pin.id, pin])));
+	const sourcePin = $derived(connectFrom ? pinMap.get(connectFrom) : undefined);
+	const marquee = $derived(
+		gesture?.kind === 'marquee' && gesture.moved ? selectionBox(gesture.origin, pointer) : null
+	);
+	const removablePin = $derived(board.pins?.some((pin) => pin.id === selectedPin) ?? false);
 	const hint = $derived(
 		connectFrom
-			? 'Choose another pin to connect. Esc to cancel.'
+			? 'Click a pin, card, or thread to connect. Esc to cancel.'
 			: tool === 'thread'
-				? 'Click two pins to connect them with red thread.'
+				? 'Click a card to place a pin · Connect to any pin, card, or thread'
 				: tool === 'note'
 					? 'Click the cork or press Enter to place a note.'
 					: tool === 'hand'
 						? 'Drag or use the arrow keys to move around the board.'
 						: selectedCards.length > 1
 							? `${selectedCards.length} items selected · Drag any item to move · Drag the corner to resize`
-							: 'Drag to arrange · Double-click to edit · Ctrl+A to select all'
+							: 'Drag empty cork to select · Shift adds items · Right-drag to pan'
 	);
 
 	function snapshot(): Board {
@@ -101,11 +149,16 @@
 	function persist() {
 		if (!loaded) return;
 		const value = snapshot();
+		const baseRevision = revision;
 		const version = ++saveVersion;
 		status = 'Saving…';
 		saveQueue = saveQueue
 			.catch(() => {})
-			.then(() => saveBoard(value))
+			.then(() => {
+				// Coalesce typing while an earlier IndexedDB write is still in flight.
+				if (version === saveVersion && !preserveRecovery)
+					return saveWebsiteDraft({ revision: baseRevision, board: value }, draftId);
+			})
 			.then(() => {
 				if (!disposed && version === saveVersion) status = 'Saved in this browser';
 			})
@@ -117,18 +170,21 @@
 			});
 	}
 	function remember(before: Board) {
+		preserveRecovery = false;
 		past = [...past.slice(-29), before];
 		future = [];
 		persist();
 	}
 	function commit(change: () => void) {
 		if (!loaded) return;
+		endWritingBatch();
 		const before = snapshot();
 		change();
 		remember(before);
 	}
 	function undo() {
 		if (!past.length || editorId) return;
+		finishWriting();
 		future = [...future, snapshot()];
 		board = past[past.length - 1];
 		past = past.slice(0, -1);
@@ -137,6 +193,7 @@
 	}
 	function redo() {
 		if (!future.length || editorId) return;
+		finishWriting();
 		past = [...past, snapshot()];
 		board = future[future.length - 1];
 		future = future.slice(0, -1);
@@ -144,11 +201,14 @@
 		persist();
 	}
 	function clearSelection() {
+		finishWriting();
 		selectedIds = [];
 		selectedThread = null;
+		selectedPin = null;
 		connectFrom = null;
 	}
 	function chooseTool(value: Tool) {
+		finishWriting();
 		tool = value;
 		connectFrom = null;
 		editorId = null;
@@ -171,16 +231,84 @@
 	function cardName(card: BoardCard): string {
 		return (
 			card.title ||
-			(card.kind === 'paper' ? 'Untitled paper' : card.kind === 'image' ? 'Image' : 'Untitled note')
+			(card.kind === 'paper'
+				? 'Untitled writing'
+				: card.kind === 'image'
+					? 'Image'
+					: 'Untitled note')
 		);
 	}
+	function pinName(pin: PinAnchor): string {
+		const card = pin.cardId ? cardMap.get(pin.cardId) : undefined;
+		if (!card) return 'Thread junction';
+		const index = pins
+			.filter((item) => item.cardId === card.id)
+			.findIndex((item) => item.id === pin.id);
+		return `${cardName(card)}, pin ${index + 1}`;
+	}
 
+	function endWritingBatch() {
+		clearTimeout(writingTimer);
+		writingBatchId = null;
+	}
+	function finishWriting() {
+		endWritingBatch();
+		writingId = null;
+	}
+	function updateWriting(id: string, change: WritingChange) {
+		const card = board.cards.find((item) => item.id === id);
+		if (!loaded || !card || id !== writingId) return;
+		if (!Object.entries(change).some(([key, value]) => card[key as keyof WritingChange] !== value))
+			return;
+		// One undo step per typing burst; persist each input so closing the editor loses nothing.
+		if (writingBatchId !== id) {
+			past = [...past.slice(-29), snapshot()];
+			writingBatchId = id;
+		}
+		future = [];
+		preserveRecovery = false;
+		Object.assign(card, change);
+		persist();
+		clearTimeout(writingTimer);
+		writingTimer = setTimeout(endWritingBatch, 700);
+	}
 	function editCard(card: BoardCard) {
+		finishWriting();
 		selectedIds = [card.id];
 		selectedThread = null;
 		connectFrom = null;
 		tool = 'select';
 		helpOpen = false;
+		if (card.kind !== 'image') {
+			editorId = null;
+			writingId = card.id;
+			// Keep the on-card editor reachable on small screens and when zoomed far out.
+			const zoom = Math.max(
+				MIN_ZOOM,
+				Math.min(
+					1,
+					(viewport.clientWidth - 40) / card.width,
+					(viewport.clientHeight - 160) / card.height
+				)
+			);
+			const left = card.x * board.camera.zoom + board.camera.x;
+			const top = card.y * board.camera.zoom + board.camera.y;
+			if (
+				board.camera.zoom < zoom ||
+				left < 16 ||
+				top < 64 ||
+				left + card.width * board.camera.zoom > viewport.clientWidth - 16 ||
+				top + card.height * board.camera.zoom > viewport.clientHeight - 96
+			) {
+				board.camera = {
+					zoom,
+					x: (viewport.clientWidth - card.width * zoom) / 2 - card.x * zoom,
+					y: (viewport.clientHeight - 32 - card.height * zoom) / 2 - card.y * zoom
+				};
+				persist();
+			}
+			return;
+		}
 		draft = {
 			title: card.title,
 			text: card.text,
@@ -219,16 +347,19 @@
 		});
 		void editCard(card);
 	}
-	function connect(to: string) {
-		if (!loaded) return;
+	function connect(to: string, before?: Board) {
+		if (!loaded || !pinMap.has(to)) return;
 		if (!connectFrom) {
 			connectFrom = to;
 			selectedIds = [];
 			selectedThread = null;
+			selectedPin = to;
+			if (before) remember(before);
 			return;
 		}
 		if (connectFrom === to) {
 			connectFrom = null;
+			selectedPin = null;
 			return;
 		}
 		const from = connectFrom;
@@ -238,24 +369,79 @@
 					(thread.from === from && thread.to === to) || (thread.from === to && thread.to === from)
 			)
 		) {
-			if (board.threads.length >= 2000) {
+			if (board.threads.length >= MAX_THREADS) {
 				error = 'This board has reached its 2,000-thread limit.';
 				connectFrom = null;
 				return;
 			}
-			commit(() => {
-				board.threads.push({ id: crypto.randomUUID(), from, to });
-			});
+			const previous = before ?? snapshot();
+			board.threads.push({ id: crypto.randomUUID(), from, to });
+			remember(previous);
 		}
 		connectFrom = null;
+		selectedPin = null;
+	}
+	function placePin(point: Point, cardId?: string): string | null {
+		if ((board.pins?.length ?? 0) >= MAX_PINS) {
+			error = 'This board has reached its 4,000-pin limit. Remove a pin to add another.';
+			return null;
+		}
+		let id: string | null = null;
+		commit(() => {
+			id = addPin(board, point, cardId);
+		});
+		return id;
+	}
+	function connectTarget(target: Element | null, point: Point) {
+		if (target?.closest('[data-chrome]')) return;
+		const element = target?.closest<HTMLElement>('[data-pin], [data-card], [data-thread]');
+		let id = element?.dataset.pin ?? null;
+		const before = id ? undefined : snapshot();
+		if (!id && (board.pins?.length ?? 0) >= MAX_PINS) {
+			error = 'This board has reached its 4,000-pin limit.';
+			return;
+		}
+		if (connectFrom && board.threads.length >= MAX_THREADS) {
+			error = 'This board has reached its 2,000-thread limit.';
+			return;
+		}
+		if (!id && element?.dataset.thread) {
+			// Splitting adds one segment; completing a connection needs another.
+			if (board.threads.length + (connectFrom ? 2 : 1) > MAX_THREADS) {
+				error = 'This board has reached its 2,000-thread limit.';
+				return;
+			}
+			id = splitThread(board, element.dataset.thread, point);
+		} else if (!id) id = addPin(board, point, element?.dataset.card);
+		if (id) {
+			pointer = point;
+			connect(id, before);
+		}
+	}
+	function addSelectedPin() {
+		if (!selectedCard) return;
+		const card = selectedCard;
+		const count = board.pins?.filter((pin) => pin.cardId === card.id).length ?? 0;
+		const point = {
+			x: card.x + card.width * (0.2 + (count % 4) * 0.2),
+			y: card.y + card.height * 0.8
+		};
+		const id = placePin(point, card.id);
+		if (id) {
+			chooseTool('thread');
+			pointer = point;
+			connect(id);
+		}
 	}
 	function removeSelected() {
-		if (!selectedIds.length && !selectedThread) return;
+		if (!selectedIds.length && !selectedThread && !removablePin) return;
 		commit(() => {
 			if (selectedIds.length) {
-				board.cards = board.cards.filter((card) => !selectedIds.includes(card.id));
+				removeCards(board, selectedIds);
+			} else if (removablePin) {
+				board.pins = board.pins?.filter((pin) => pin.id !== selectedPin);
 				board.threads = board.threads.filter(
-					(thread) => !selectedIds.includes(thread.from) && !selectedIds.includes(thread.to)
+					(thread) => thread.from !== selectedPin && thread.to !== selectedPin
 				);
 			} else board.threads = board.threads.filter((thread) => thread.id !== selectedThread);
 		});
@@ -264,6 +450,12 @@
 	}
 	function duplicate() {
 		if (!selectedCard || board.cards.length >= MAX_CARDS) return;
+		finishWriting();
+		const copiedPins = (board.pins ?? []).filter((pin) => pin.cardId === selectedCard?.id);
+		if ((board.pins?.length ?? 0) + copiedPins.length > MAX_PINS) {
+			error = 'There is no room for this card’s pins. Remove a pin before duplicating it.';
+			return;
+		}
 		const card = {
 			...$state.snapshot(selectedCard),
 			id: crypto.randomUUID(),
@@ -272,6 +464,16 @@
 		};
 		commit(() => {
 			board.cards.push(card);
+			if (copiedPins.length) {
+				board.pins ??= [];
+				board.pins.push(
+					...copiedPins.map((pin) => ({
+						...pin,
+						id: crypto.randomUUID(),
+						cardId: card.id
+					}))
+				);
+			}
 		});
 		selectedIds = [card.id];
 	}
@@ -307,6 +509,7 @@
 	function onWheel(event: WheelEvent) {
 		if (!loaded || (event.target as Element).closest('[data-chrome]')) return;
 		event.preventDefault();
+		if (gesture) return;
 		if (event.shiftKey) {
 			board.camera.x -= event.deltaX || event.deltaY;
 			board.camera.y -= event.deltaX ? event.deltaY : 0;
@@ -314,8 +517,16 @@
 		clearTimeout(wheelTimer);
 		wheelTimer = setTimeout(persist, 180);
 	}
-	function startGesture(event: PointerEvent, kind: Gesture['kind'], card?: BoardCard) {
-		if (!loaded || (event.button !== 0 && event.button !== 1)) return;
+	function startGesture(
+		event: PointerEvent,
+		kind: Gesture['kind'],
+		card?: BoardCard,
+		pin?: PinAnchor
+	) {
+		if (!loaded || ![0, 1, 2].includes(event.button)) return;
+		if (event.button === 2) kind = 'pan';
+		endWritingBatch();
+		if (kind !== 'pan' && card?.id !== writingId) finishWriting();
 		if (kind !== 'move') event.preventDefault();
 		event.stopPropagation();
 		dragCompleted = false;
@@ -327,9 +538,10 @@
 			}
 		}
 		const before = snapshot();
-		if (kind === 'move' && card) {
-			if (!selectedIds.includes(card.id)) selectedIds = [card.id];
+		if (kind === 'move') {
+			if (card && !selectedIds.includes(card.id)) selectedIds = [card.id];
 			selectedThread = null;
+			selectedPin = null;
 			connectFrom = null;
 			// Keep the selected cards together in the stacking order.
 			board.cards = [
@@ -337,7 +549,12 @@
 				...selectedCards
 			];
 		}
-		if (kind === 'pin') connectFrom = null;
+		if (kind === 'pin') {
+			connectFrom = null;
+			selectedPin = pin?.id ?? null;
+			selectedIds = [];
+			selectedThread = null;
+		}
 		gesture = {
 			kind,
 			pointer: event.pointerId,
@@ -347,14 +564,18 @@
 					? { x: board.camera.x, y: board.camera.y }
 					: kind === 'resize' && card
 						? { x: card.width, y: card.height }
-						: kind === 'pin' && card
-							? pinPoint(card)
-							: card
-								? { x: card.x, y: card.y }
-								: { x: 0, y: 0 },
+						: kind === 'pin' && pin
+							? pin.point
+							: kind === 'marquee'
+								? worldPoint(localPoint(event))
+								: card
+									? { x: card.x, y: card.y }
+									: { x: 0, y: 0 },
 			before,
 			cardId: card?.id,
+			pinId: pin?.id,
 			cardIds: [...selectedIds],
+			additive: event.shiftKey,
 			moved: false
 		};
 		// Preserve native clicks and double-clicks until the card actually moves.
@@ -376,9 +597,11 @@
 	function canvasDown(event: PointerEvent) {
 		if (
 			!loaded ||
+			![0, 1, 2].includes(event.button) ||
 			(event.target as Element).closest('[data-chrome], [data-card], [data-pin], [data-thread]')
 		)
 			return;
+		viewport.focus();
 		if (event.pointerType === 'touch') {
 			touches.set(event.pointerId, localPoint(event));
 			if (touches.size === 2) {
@@ -390,15 +613,24 @@
 			addCard('note', worldPoint(localPoint(event)));
 			return;
 		}
-		clearSelection();
-		startGesture(event, 'pan');
+		if (tool === 'hand' || spaceHeld || event.button === 1 || event.button === 2) {
+			startGesture(event, 'pan');
+		} else if (tool === 'thread' || connectFrom) {
+			connectTarget(event.target as Element, worldPoint(localPoint(event)));
+		} else {
+			startGesture(event, 'marquee');
+			if (!event.shiftKey) selectedIds = [];
+			selectedThread = null;
+			selectedPin = null;
+		}
 	}
 	function cardDown(event: PointerEvent, card: BoardCard) {
-		if (tool === 'hand' || spaceHeld || event.button === 1) {
+		dragCompleted = false;
+		if (tool === 'hand' || spaceHeld || event.button === 1 || event.button === 2) {
 			startGesture(event, 'pan');
 			return;
 		}
-		if (tool === 'thread') {
+		if (tool === 'thread' || connectFrom) {
 			event.stopPropagation();
 			return;
 		}
@@ -418,22 +650,27 @@
 			dragCompleted = false;
 			return;
 		}
-		if (tool === 'thread') {
-			connect(card.id);
-			pointer = pinPoint(card);
+		if (tool === 'thread' || connectFrom) {
+			connectTarget(
+				event.currentTarget as Element,
+				event.detail === 0
+					? { x: card.x + card.width / 2, y: card.y + card.height / 2 }
+					: worldPoint(localPoint(event))
+			);
 			return;
 		}
 		if (event.shiftKey || tool === 'hand' || spaceHeld) return;
 		if (!selectedIds.includes(card.id)) selectedIds = [card.id];
 		selectedThread = null;
+		selectedPin = null;
 	}
-	function pinDown(event: PointerEvent, card: BoardCard) {
-		if (spaceHeld || tool === 'hand') {
+	function pinDown(event: PointerEvent, pin: PinAnchor) {
+		if (spaceHeld || tool === 'hand' || event.button === 1 || event.button === 2) {
 			startGesture(event, 'pan');
 			return;
 		}
-		startGesture(event, tool === 'thread' || connectFrom ? 'thread' : 'pin', card);
-		pointer = pinPoint(card);
+		startGesture(event, tool === 'thread' || connectFrom ? 'thread' : 'pin', undefined, pin);
+		pointer = pin.point;
 	}
 	function pointerMove(event: PointerEvent) {
 		const point = localPoint(event);
@@ -460,11 +697,16 @@
 		if (!gesture.moved && Math.hypot(dx, dy) < 4) return;
 		if (!gesture.moved && gesture.kind === 'move') viewport.setPointerCapture(event.pointerId);
 		gesture.moved = true;
+		if (gesture.kind === 'marquee') {
+			const hits = cardsInBox(board.cards, selectionBox(gesture.origin, pointer));
+			selectedIds = [...new Set([...(gesture.additive ? gesture.cardIds : []), ...hits])];
+			return;
+		}
 		if (gesture.kind === 'pan') {
 			board.camera.x = gesture.origin.x + dx;
 			board.camera.y = gesture.origin.y + dy;
 		}
-		if (gesture.kind === 'thread') connectFrom = gesture.cardId ?? null;
+		if (gesture.kind === 'thread') connectFrom = gesture.pinId ?? null;
 		const card = board.cards.find((item) => item.id === gesture?.cardId);
 		const originals = gesture.before.cards.filter((item) => gesture?.cardIds.includes(item.id));
 		if (gesture.kind === 'move') {
@@ -485,8 +727,8 @@
 					)
 				);
 		}
-		if (card && gesture.kind === 'pin') {
-			card.pin = pinAtPoint(card, {
+		if (gesture.pinId && gesture.kind === 'pin') {
+			movePin(board, gesture.pinId, {
 				x: gesture.origin.x + dx / board.camera.zoom,
 				y: gesture.origin.y + dy / board.camera.zoom
 			});
@@ -506,17 +748,17 @@
 		if (!gesture || gesture.pointer !== event.pointerId) return;
 		const current = gesture;
 		gesture = null;
+		if (current.kind === 'marquee') return;
 		if (current.kind === 'thread') {
 			if (current.moved) {
-				const target = document
-					.elementFromPoint(event.clientX, event.clientY)
-					?.closest<HTMLElement>('[data-pin], [data-card]');
-				const targetId = target?.dataset.pin || target?.dataset.card;
-				if (targetId && targetId !== current.cardId) connect(targetId);
+				const target = document.elementFromPoint(event.clientX, event.clientY);
+				if (target && viewport.contains(target))
+					connectTarget(target, worldPoint(localPoint(event)));
 				else connectFrom = null;
-			} else if (current.cardId) connect(current.cardId);
-		} else if (current.kind === 'pin' && !current.moved && current.cardId) {
-			connect(current.cardId);
+				dragCompleted = true;
+			} else if (current.pinId) connect(current.pinId);
+		} else if (current.kind === 'pin' && !current.moved && current.pinId) {
+			connect(current.pinId);
 		} else if (current.moved) {
 			dragCompleted = current.kind !== 'pan';
 			if (current.kind === 'pan') persist();
@@ -525,6 +767,9 @@
 	}
 	function cancelGesture(event?: PointerEvent) {
 		if (gesture) {
+			if (gesture.kind === 'marquee') selectedIds = [...gesture.cardIds];
+			if (viewport?.hasPointerCapture(gesture.pointer))
+				viewport.releasePointerCapture(gesture.pointer);
 			board = gesture.before;
 			gesture = null;
 		}
@@ -540,9 +785,14 @@
 			event.stopPropagation();
 			if (!selectedIds.includes(card.id)) selectedIds = [card.id];
 			nudgeSelection(event);
-		} else if (event.key === 'Enter' && tool !== 'thread') {
+		} else if (event.key === 'Enter') {
 			event.preventDefault();
-			void editCard(card);
+			if (tool === 'thread' || connectFrom) {
+				connectTarget(event.currentTarget as Element, {
+					x: card.x + card.width / 2,
+					y: card.y + card.height / 2
+				});
+			} else void editCard(card);
 		}
 	}
 	function keyDown(event: KeyboardEvent) {
@@ -551,12 +801,18 @@
 		if (event.key === 'Escape') {
 			cancelGesture();
 			closeEditor();
+			finishWriting();
 			clearSelection();
 			helpOpen = false;
 			tool = 'select';
 			return;
 		}
-		if (target.closest('input, textarea, select, [contenteditable="true"]') || editorId) return;
+		if (
+			event.defaultPrevented ||
+			target.closest('input, textarea, select, [contenteditable="true"], .card-writing') ||
+			editorId
+		)
+			return;
 		const modifier = event.ctrlKey || event.metaKey;
 		if (modifier && event.key.toLowerCase() === 'a') {
 			event.preventDefault();
@@ -678,6 +934,7 @@
 			selectedIds = [card.id];
 			selectedThread = null;
 			connectFrom = null;
+			finishWriting();
 			tool = 'select';
 			error = '';
 			viewport.focus();
@@ -705,6 +962,7 @@
 			const imported = await readBoardBackup(file);
 			commit(() => {
 				board = imported;
+				revision = websiteRevision;
 			});
 			clearSelection();
 			editorId = null;
@@ -718,23 +976,90 @@
 		}
 	}
 
+	async function publishBoard() {
+		if (!loaded || !published || websiteSaving || gesture) return;
+		finishWriting();
+		const value = snapshot();
+		const body = JSON.stringify({ revision, board: value });
+		if (new TextEncoder().encode(body).byteLength > MAX_BOARD_BYTES) {
+			websiteError = 'The board exceeds 20 MB. Export a backup and reduce image sizes.';
+			return;
+		}
+		websiteSaving = true;
+		websiteError = '';
+		try {
+			const response = await fetch(resolve('/api/corkboard/[id]', { id: boardId }), {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body,
+				signal: AbortSignal.timeout(60_000)
+			});
+			const result = (await response.json()) as { message?: unknown; revision?: unknown } | null;
+			if (!response.ok)
+				throw new Error(
+					typeof result?.message === 'string'
+						? result.message
+						: 'The website could not save this board.'
+				);
+			if (result?.revision !== revision + 1)
+				throw new Error('Save could not be confirmed. Export your draft, then reload.');
+			revision = result.revision as number;
+			websiteRevision = revision;
+			publishedContent = boardContent(value);
+			preserveRecovery = false;
+			persist();
+		} catch (cause) {
+			websiteError =
+				cause instanceof Error ? cause.message : 'Save failed. Your local draft is preserved.';
+		} finally {
+			websiteSaving = false;
+		}
+	}
+	function restoreDraft() {
+		if (!recovery) return;
+		const recovered = recovery;
+		commit(() => {
+			board = recovered.board;
+			revision = recovered.revision;
+		});
+		recovery = null;
+		clearSelection();
+	}
 	onMount(() => {
-		void loadBoard()
-			.then((saved) => {
+		void loadKatex()
+			.then(() => {
+				if (!disposed) mathReady = true;
+			})
+			.catch(() => {
+				if (!disposed)
+					error = 'Equation rendering could not load. Your writing is saved; reload to retry.';
+			});
+		void loadWebsiteDraft(draftId)
+			.then(async (draft) => {
+				const legacy = draft || draftId !== 'default' ? null : await loadBoard();
+				const saved = draft ?? (legacy?.cards.length ? { revision: 0, board: legacy } : null);
 				if (!disposed) {
-					board = saved;
+					if (saved && (!published || saved.revision === published.revision)) {
+						board = saved.board;
+						revision = saved.revision;
+					} else if (saved && boardContent(saved.board) !== publishedContent) {
+						recovery = saved;
+						preserveRecovery = true;
+					}
 					loaded = true;
 					status = 'Saved in this browser';
 				}
 			})
 			.catch(() => {
-				status = 'Board unavailable';
+				loaded = true;
+				status = 'Browser draft unavailable';
 				error =
-					'Your saved board could not be loaded. Enable browser storage, close other board tabs, then reload to retry.';
+					'Your browser draft could not be loaded. You can still save to the website or export a backup.';
 			});
 		return () => {
 			disposed = true;
 			clearTimeout(wheelTimer);
+			clearTimeout(writingTimer);
 			if (loaded) {
 				if (gesture) board = gesture.before;
 				persist();
@@ -747,6 +1072,10 @@
 		return () => node.removeEventListener('wheel', onWheel);
 	}
 </script>
+
+<svelte:head>
+	<link rel="stylesheet" href="/labbook/vendor/katex/katex.min.css" />
+</svelte:head>
 
 <svelte:window
 	onkeydown={keyDown}
@@ -763,7 +1092,12 @@
 <section class="corkboard" aria-label="Reading corkboard">
 	<header class="board-header">
 		<div class="board-identity">
-			<span class="board-mark"><Icon name="board" size={23} /></span>
+			<a
+				class="board-icon-button"
+				href={resolve('/corkboard')}
+				aria-label="Back to corkboards"
+				title="Back to corkboards"><Icon name="back" /></a
+			>
 			<div class="board-heading">
 				<input
 					class="board-name"
@@ -780,6 +1114,15 @@
 			</div>
 		</div>
 		<div class="board-file-actions">
+			<a class="board-button text-action" href={resolve(`/corkboard/${boardId}?view=public`)}
+				>View published board</a
+			>
+			<button
+				class="board-button publish-button text-action"
+				disabled={!loaded || !published || websiteSaving || !!gesture || !websiteDirty}
+				onclick={() => void publishBoard()}
+				>{websiteSaving ? 'Saving to website…' : 'Save to website'}</button
+			>
 			<button
 				class="board-button"
 				aria-label="Import board"
@@ -807,6 +1150,31 @@
 			>
 		</div>
 	</header>
+	<div class="board-publishing" aria-live="polite">
+		{#if loadError || websiteError}
+			<p role="alert">
+				{loadError || websiteError}
+				<a href={resolve('/corkboard/[id]', { id: boardId })} data-sveltekit-reload>Reload board</a>
+			</p>
+		{:else}
+			<p>
+				{websiteSaving
+					? 'Saving your board and images…'
+					: websiteDirty
+						? 'Draft changes are not public. Save to website to share them with everyone.'
+						: revision === 0
+							? 'No board published yet. Add or import cards, then save to website.'
+							: 'Saved to website · Everyone can view this board.'}
+			</p>
+		{/if}
+		{#if recovery}
+			<p>
+				An older browser draft is available. <button class="board-button" onclick={restoreDraft}
+					>Restore browser draft</button
+				>
+			</p>
+		{/if}
+	</div>
 	<input
 		class="hidden-input"
 		{@attach (node) => {
@@ -847,6 +1215,14 @@
 		onpointermove={pointerMove}
 		onpointerup={pointerUp}
 		onpointercancel={cancelGesture}
+		oncontextmenu={(event) => {
+			const target = event.target as Element;
+			if (
+				!target.closest('[data-chrome]') ||
+				target.closest('.resize-handle, .selection-count, .writing-move')
+			)
+				event.preventDefault();
+		}}
 		style:background-position={`${board.camera.x}px ${board.camera.y}px`}
 		style:background-size={`${768 * board.camera.zoom}px`}
 	>
@@ -860,7 +1236,8 @@
 						'board-card',
 						{
 							chosen: selectedIds.includes(card.id),
-							'thread-source': connectFrom === card.id,
+							writing: writingId === card.id,
+							'thread-source': sourcePin?.cardId === card.id,
 							frameless: card.kind === 'image' && card.showFrame === false
 						}
 					]}
@@ -871,48 +1248,57 @@
 					style:width={`${card.width}px`}
 					style:height={`${card.height}px`}
 				>
-					<button
-						class="card-face"
-						data-card={card.id}
-						aria-label={`${cardName(card)}. ${card.kind}. Enter to edit, arrow keys to move.`}
-						aria-pressed={selectedIds.includes(card.id)}
-						onpointerdown={(event) => cardDown(event, card)}
-						onclick={(event) => cardClick(event, card)}
-						ondblclick={() => {
-							if (tool !== 'thread' && tool !== 'hand') void editCard(card);
-						}}
-						onkeydown={(event) => cardKey(event, card)}
-					>
-						{#if card.kind === 'image'}
-							<img
-								class="pinned-image"
-								src={card.image}
-								alt={card.text || card.title || 'Pinned image'}
-								draggable="false"
-							/>
-						{:else if card.kind === 'paper'}
-							<span class="paper-type"><Icon name="paper" size={16} /> Paper / link</span>
-						{/if}
-						{#if card.kind !== 'image' || card.showFrame !== false}<strong class="card-title"
-								>{card.title ||
-									(card.kind === 'paper'
-										? 'Untitled paper'
-										: card.kind === 'image'
-											? 'Image'
-											: 'A new thought')}</strong
-							>{/if}
-						{#if card.kind !== 'image'}<span
-								class="card-text"
-								style={`-webkit-line-clamp: ${Math.max(1, Math.floor((card.height - (card.kind === 'paper' ? 200 : 134)) / 25))}`}
-								>{card.text ||
-									(card.kind === 'note'
-										? 'Double-click to write a note.'
-										: 'Add a paper link and what stood out.')}</span
-							>{/if}
-						{#if card.kind === 'paper' && card.url}<span class="paper-domain"
-								><Icon name="link" size={14} />{new URL(card.url).hostname}</span
-							>{/if}
-					</button>
+					{#if writingId === card.id}
+						<WritingCard
+							{card}
+							{mathReady}
+							onupdate={(change) => updateWriting(card.id, change)}
+							ondone={() => {
+								finishWriting();
+								viewport.focus();
+							}}
+							onmove={(event) =>
+								startGesture(event, event.button === 1 || spaceHeld ? 'pan' : 'move', card)}
+							onmovekey={(event) => {
+								if (event.key.startsWith('Arrow')) {
+									event.preventDefault();
+									nudgeSelection(event);
+								}
+							}}
+						/>
+					{:else}
+						<div
+							class="card-face"
+							role="button"
+							tabindex="0"
+							data-card={card.id}
+							aria-label={`${cardName(card)}. ${card.kind}. Enter to edit, arrow keys to move.`}
+							aria-pressed={selectedIds.includes(card.id)}
+							onpointerdown={(event) => cardDown(event, card)}
+							onclick={(event) => cardClick(event, card)}
+							ondblclick={() => {
+								if (tool !== 'thread' && tool !== 'hand') void editCard(card);
+							}}
+							onkeydown={(event) => cardKey(event, card)}
+						>
+							{#if card.kind === 'image'}
+								<img
+									class="pinned-image"
+									src={card.image}
+									alt={card.text || card.title || 'Pinned image'}
+									draggable="false"
+								/>
+							{/if}
+							{#if (card.kind !== 'image' || card.showFrame !== false) && (card.title || card.kind === 'image')}<strong
+									class="card-title">{card.title || 'Image'}</strong
+								>{/if}
+							{#if card.kind !== 'image' && card.text}
+								<div class="card-text" inert>
+									<MarkdownContent source={card.text} attachments={card.attachments} {mathReady} />
+								</div>
+							{/if}
+						</div>
+					{/if}
 					{#if selectedCard?.id === card.id && tool !== 'thread'}
 						<button
 							class="resize-handle"
@@ -947,7 +1333,7 @@
 					{/if}
 				</div>
 			{/each}
-			{#if selectionBounds && tool === 'select'}
+			{#if selectionBounds && tool === 'select' && !marquee}
 				<div
 					class="group-selection"
 					style:--selection-ui-scale={1 / board.camera.zoom}
@@ -956,7 +1342,19 @@
 					style:width={`${selectionBounds.width + 16}px`}
 					style:height={`${selectionBounds.height + 16}px`}
 				>
-					<span class="selection-count">{selectedCards.length} items selected</span>
+					<button
+						class="selection-count"
+						data-chrome
+						aria-label="Move selected items"
+						title="Drag to move selected items; arrow keys move in steps"
+						onpointerdown={(event) => startGesture(event, 'move')}
+						onkeydown={(event) => {
+							if (!event.key.startsWith('Arrow')) return;
+							event.preventDefault();
+							event.stopPropagation();
+							nudgeSelection(event);
+						}}>{selectedCards.length} items selected</button
+					>
 					<button
 						class="resize-handle group-resize"
 						data-chrome
@@ -975,10 +1373,10 @@
 			{/if}
 			<svg class="thread-layer" aria-label="Red thread connections">
 				{#each board.threads as thread (thread.id)}
-					{@const from = cardMap.get(thread.from)}
-					{@const to = cardMap.get(thread.to)}
+					{@const from = pinMap.get(thread.from)}
+					{@const to = pinMap.get(thread.to)}
 					{#if from && to}
-						{@const path = threadPath(pinPoint(from), pinPoint(to))}
+						{@const path = threadPath(from.point, to.point)}
 						<path class="thread-shadow" d={path} />
 						<path
 							class={['red-thread', { 'selected-thread': selectedThread === thread.id }]}
@@ -990,45 +1388,70 @@
 							d={path}
 							role="button"
 							tabindex="0"
-							aria-label={`Thread: ${cardName(from)} to ${cardName(to)}`}
+							aria-label={`Thread: ${pinName(from)} to ${pinName(to)}`}
+							onpointerdown={(event) => {
+								dragCompleted = false;
+								if (tool === 'hand' || spaceHeld || event.button === 1 || event.button === 2)
+									startGesture(event, 'pan');
+								else event.stopPropagation();
+							}}
 							onclick={(event) => {
 								event.stopPropagation();
+								if (dragCompleted) {
+									dragCompleted = false;
+									return;
+								}
+								if (tool === 'hand' || spaceHeld) return;
+								if (tool === 'thread' || connectFrom) {
+									connectTarget(event.currentTarget, worldPoint(localPoint(event)));
+									return;
+								}
 								selectedThread = thread.id;
+								selectedPin = null;
 								selectedIds = [];
 							}}
 							onkeydown={(event) => {
 								if (event.key === 'Enter' || event.key === ' ') {
 									event.preventDefault();
+									if (tool === 'thread' || connectFrom) {
+										const path = event.currentTarget;
+										const point = path.getPointAtLength(path.getTotalLength() / 2);
+										connectTarget(path, point);
+										return;
+									}
 									selectedThread = thread.id;
+									selectedPin = null;
 									selectedIds = [];
 								}
 							}}
 						/>
 					{/if}
 				{/each}
-				{#if sourceCard}<path
+				{#if sourcePin}<path
 						class="red-thread preview-thread"
-						d={threadPath(pinPoint(sourceCard), pointer)}
+						d={threadPath(sourcePin.point, pointer)}
 					/>{/if}
 			</svg>
-			{#each board.cards as card (card.id)}
-				{#if card.kind !== 'image' || card.showPin !== false || tool === 'thread' || connectFrom}
+			{#each pins as pin (pin.id)}
+				{@const card = pin.cardId ? cardMap.get(pin.cardId) : undefined}
+				{#if card?.kind !== 'image' || card.showPin !== false || tool === 'thread' || connectFrom}
 					<button
-						class={['card-pin', { 'pin-active': connectFrom === card.id }]}
-						data-pin={card.id}
-						style:left={`${pinPoint(card).x - 22}px`}
-						style:top={`${pinPoint(card).y - 29}px`}
-						aria-label={`Connect pin: ${cardName(card)}`}
+						class={['card-pin', { 'pin-active': connectFrom === pin.id || selectedPin === pin.id }]}
+						data-pin={pin.id}
+						data-pin-card={pin.cardId}
+						style:left={`${pin.point.x - 22}px`}
+						style:top={`${pin.point.y - 29}px`}
+						aria-label={`Connect pin: ${pinName(pin)}`}
 						title="Drag to reposition this pin. Click two pins to connect, or drag in the Thread tool."
-						onpointerdown={(event) => pinDown(event, card)}
+						onpointerdown={(event) => pinDown(event, pin)}
 						onkeydown={(event) => {
 							if (!event.key.startsWith('Arrow')) return;
 							event.preventDefault();
 							event.stopPropagation();
-							const point = pinPoint(card);
+							const point = pin.point;
 							const amount = event.shiftKey ? 20 : 5;
 							commit(() => {
-								card.pin = pinAtPoint(card, {
+								movePin(board, pin.id, {
 									x:
 										point.x +
 										(event.key === 'ArrowLeft' ? -amount : event.key === 'ArrowRight' ? amount : 0),
@@ -1040,13 +1463,24 @@
 						}}
 						onclick={(event) => {
 							if (event.detail === 0) {
-								pointer = pinPoint(card);
-								connect(card.id);
+								pointer = pin.point;
+								connect(pin.id);
 							}
 						}}><img src="/corkboard/pin.png" alt="" draggable="false" /></button
 					>
 				{/if}
 			{/each}
+			{#if marquee}
+				<div
+					class="selection-marquee"
+					aria-hidden="true"
+					style:--selection-ui-scale={1 / board.camera.zoom}
+					style:left={`${marquee.x}px`}
+					style:top={`${marquee.y}px`}
+					style:width={`${marquee.width}px`}
+					style:height={`${marquee.height}px`}
+				></div>
+			{/if}
 		</div>
 
 		<div
@@ -1087,10 +1521,17 @@
 				onclick={duplicate}><Icon name="copy" size={18} /></button
 			>
 			<button
+				class="board-icon-button"
+				aria-label="Add pin to selected card"
+				title="Add another thread pin to this card"
+				disabled={!selectedCard}
+				onclick={addSelectedPin}><Icon name="pin" size={18} /></button
+			>
+			<button
 				class="board-icon-button delete-button"
 				aria-label="Delete selection"
 				title="Delete selection (Delete)"
-				disabled={!selectedIds.length && !selectedThread}
+				disabled={!selectedIds.length && !selectedThread && !removablePin}
 				onclick={removeSelected}><Icon name="trash" size={18} /></button
 			>
 			{#if selectedCard?.url}<a
@@ -1112,7 +1553,7 @@
 					<button class="board-button primary-button" onclick={() => addCard('note')}
 						><Icon name="plus" size={18} />Add a note</button
 					><button class="board-button" onclick={() => addCard('paper')}
-						><Icon name="paper" size={18} />Pin a paper</button
+						><Icon name="paper" size={18} />Add writing</button
 					>
 				</div>
 			</div>
@@ -1131,13 +1572,7 @@
 			<aside class="board-inspector board-panel" data-chrome aria-label="Card editor">
 				<form onsubmit={saveEdit}>
 					<div class="inspector-heading">
-						<h2>
-							{editingCard.kind === 'paper'
-								? 'Paper / link'
-								: editingCard.kind === 'image'
-									? 'Image details'
-									: 'Edit note'}
-						</h2>
+						<h2>Image details</h2>
 						<button
 							type="button"
 							class="board-icon-button"
@@ -1152,17 +1587,9 @@
 						id="card-title"
 						bind:value={draft.title}
 						maxlength="200"
-						placeholder={editingCard.kind === 'paper' ? 'Paper title' : 'Give this thought a title'}
+						placeholder="Image title"
 					/>
-					{#if editingCard.kind === 'paper'}<label for="card-url">Paper link</label><input
-							id="card-url"
-							type="url"
-							bind:value={draft.url}
-							maxlength="4000"
-							placeholder="https://arxiv.org/abs/…"
-						/>{/if}
-					<label for="card-text">{editingCard.kind === 'image' ? 'Description' : 'Notes'}</label
-					><textarea
+					<label for="card-text">Description</label><textarea
 						id="card-text"
 						bind:value={draft.text}
 						rows="6"
@@ -1199,12 +1626,7 @@
 					<div class="editor-actions">
 						<button type="button" class="board-button" onclick={closeEditor}>Cancel</button><button
 							class="board-button primary-button"
-							type="submit"
-							>Save {editingCard.kind === 'paper'
-								? 'paper'
-								: editingCard.kind === 'image'
-									? 'details'
-									: 'note'}</button
+							type="submit">Save details</button
 						>
 					</div>
 				</form>
@@ -1220,17 +1642,30 @@
 					>
 				</div>
 				<p>
-					Add notes, paper links, or images. Drag cards to arrange them. Double-click a card to edit
+					Add notes, writing, or images. Drag cards to arrange them. Double-click a note or writing
+					card to write directly on it. Writing saves automatically; choose Done or press Esc to
+					finish.
+				</p>
+				<p>
+					<strong>Write with math.</strong> Use Markdown, $…$ for inline LaTeX, or $$…$$ for display equations.
+					The Equation menu inserts templates. Split shows a live preview; Read shows formatted writing.
+					Drag the small move handle to reposition a card while writing, or its bottom corner to resize
 					it.
 				</p>
 				<p>
-					<strong>Arrange together.</strong> Select all with Ctrl+A (⌘A on Mac), or Shift-click to select
-					several items. Drag any selected item to move the group; drag its outer corner to resize everything
-					together.
+					<strong>Arrange together.</strong> In Select, drag a box across empty cork to select items.
+					Hold Shift to add to the selection, or use Ctrl+A (⌘A on Mac) to select all. Drag any selected
+					item or the selection label to move the group; drag its outer corner to resize it.
 				</p>
 				<p>
-					<strong>Follow the thread.</strong> Drag a red pin to reposition it on its card. Click two pins
-					to connect, or use the Thread tool to drag a connection. Pins and threads follow your cards.
+					<strong>Follow the thread.</strong> In Thread, click anywhere on a card to add a pin, then click
+					another card or an existing pin to connect. Each card can have multiple pins and connections.
+					Click an existing thread to join it at a new junction. Click empty cork to place a freestanding
+					pin. In Select, drag pins to reposition them; attached pins follow cards as they move and resize.
+				</p>
+				<p>
+					<strong>Move around.</strong> Drag with the right or middle mouse button to pan. You can also
+					use Hand or hold Space while dragging.
 				</p>
 				<dl>
 					<div>
@@ -1340,10 +1775,10 @@
 				>
 				<button
 					class="tool-button"
-					aria-label="Pin a paper"
-					title="Pin a paper link"
+					aria-label="Add writing card"
+					title="Write with Markdown and LaTeX"
 					disabled={!loaded}
-					onclick={() => addCard('paper')}><Icon name="paper" /><span>Paper</span></button
+					onclick={() => addCard('paper')}><Icon name="paper" /><span>Write</span></button
 				>
 				<button
 					class={['tool-button thread-tool', { active: tool === 'thread' }]}

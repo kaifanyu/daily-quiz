@@ -230,3 +230,71 @@ for (const revision of [0, 2, 1.5, '1']) {
 		assert.equal(f.statuses.at(-1).status, 'error');
 	});
 }
+
+test('an HTML resource-limit response keeps the draft and retries without another keystroke', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	let attempts = 0;
+	const f = await fixture(t, async () => {
+		if (++attempts === 1)
+			return new Response('<!DOCTYPE html><title>Worker exceeded resource limits</title>', {
+				status: 503
+			});
+		return response(200, { revision: 1 });
+	});
+	f.edit('Survive a Cloudflare HTML error');
+	assert.equal(await f.client.flush(), false);
+	assert.match(f.notices.at(-1), /retrying automatically/i);
+	assert.doesNotMatch(f.notices.at(-1), /unexpected token|doctype/i);
+	assert.equal(note([...f.cache.records.values()][0].state), note(f.state));
+	t.mock.timers.tick(2000);
+	await until(() => !f.client.dirty);
+	assert.equal(attempts, 2);
+	assert.equal(f.state.revision, 1);
+});
+
+test('a lost save response is reconciled before newer keystrokes are saved', async (t) => {
+	let server = initialLibrary();
+	const submitted = [];
+	const f = await fixture(t, async (_url, request) => {
+		if (!request.method) return response(200, structuredClone(server));
+		const snapshot = JSON.parse(request.body);
+		submitted.push(snapshot);
+		if (snapshot.revision !== server.revision) return response(409, { message: 'Conflict' });
+		server = { ...snapshot, revision: server.revision + 1 };
+		if (submitted.length === 1) throw new TypeError('Response lost after commit');
+		return response(200, { revision: server.revision });
+	});
+	f.edit('First save reached the server');
+	assert.equal(await f.client.flush(), false);
+	f.edit('Newer text while reconnecting');
+	assert.equal(await f.client.flush(), false);
+	assert.equal(f.client.conflict, false);
+	assert.equal(f.state.revision, 1);
+	assert.equal(await f.client.flush(), true);
+	assert.deepEqual(submitted.map(note), [
+		'First save reached the server',
+		'First save reached the server',
+		'Newer text while reconnecting'
+	]);
+	assert.equal(note(server), 'Newer text while reconnecting');
+	assert.equal(server.revision, 2);
+	assert.equal(f.cache.records.size, 0);
+});
+
+test('a genuinely different revision after an uncertain save is never overwritten', async (t) => {
+	let attempts = 0;
+	const remote = initialLibrary();
+	remote.revision = 2;
+	remote.papers[0].notes['what-it-does'] = 'Other editor content';
+	const f = await fixture(t, async (_url, request) => {
+		if (!request.method) return response(200, remote);
+		if (++attempts === 1) throw new TypeError('Connection lost');
+		return response(409, { message: 'Conflict' });
+	});
+	f.edit('My preserved text');
+	await f.client.flush();
+	await f.client.flush();
+	assert.equal(f.client.conflict, true);
+	assert.equal(attempts, 2);
+	assert.equal(note([...f.cache.records.values()][0].state), 'My preserved text');
+});

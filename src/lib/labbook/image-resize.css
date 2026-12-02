@@ -1,0 +1,54 @@
+:is(.blogs, .labbook) .markdown-image-resizer {
+	display: block;
+	position: relative;
+	max-width: 100%;
+	line-height: 0;
+	border-radius: 5px;
+	outline: 1px solid transparent;
+}
+:is(.blogs, .labbook) .markdown-image-resizer:hover,
+:is(.blogs, .labbook) .markdown-image-resizer:focus-within,
+:is(.blogs, .labbook) .markdown-image-resizer.is-resizing {
+	outline-color: #7da1eb;
+}
+:is(.blogs .blog-prose, .labbook .editor .note-render) .markdown-image-resizer > img {
+	width: 100%;
+	height: auto;
+	max-height: none;
+	margin: 0;
+}
+:is(.blogs, .labbook) .markdown-image-resize-handle {
+	position: absolute;
+	right: -5px;
+	bottom: -5px;
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	border: 2px solid white;
+	border-radius: 4px;
+	background: #4e79ca;
+	box-shadow: 0 0 0 1px #4e79ca;
+	cursor: nwse-resize;
+	touch-action: none;
+}
+:is(.blogs, .labbook) .markdown-image-resize-handle:focus-visible {
+	outline: 2px solid #294e95;
+	outline-offset: 3px;
+}
+:is(.blogs, .labbook) .markdown-image-size {
+	display: none;
+	position: absolute;
+	right: 6px;
+	bottom: 21px;
+	padding: 3px 6px;
+	border-radius: 4px;
+	background: #294e95;
+	color: white;
+	font:
+		11px/1.5 system-ui,
+		sans-serif;
+	pointer-events: none;
+}
+:is(.blogs, .labbook) .markdown-image-resizer.is-resizing .markdown-image-size {
+	display: block;
+}

@@ -7,8 +7,9 @@
 	import type { LayoutProps } from './$types';
 
 	let { children, data }: LayoutProps = $props();
-	let notebook = $derived(page.url.pathname === '/');
-	let corkboard = $derived(page.url.pathname === '/corkboard');
+	let notebook = $derived(page.url.pathname === '/' || page.url.pathname === '/corkboard');
+	let corkboard = $derived(page.url.pathname.startsWith('/corkboard/'));
+	let blog = $derived(page.url.pathname === '/blogs' || page.url.pathname.startsWith('/blogs/'));
 	let quiz = $derived(
 		['/daily-quiz', '/quiz', '/history', '/sources', '/topics', '/prompts'].some(
 			(path) => page.url.pathname === path || page.url.pathname.startsWith(`${path}/`)
@@ -21,7 +22,13 @@
 	<title>Labbook</title>
 </svelte:head>
 
-<div class={['site-shell', { 'notebook-shell': notebook, 'corkboard-shell': corkboard }]}>
+<div
+	class={[
+		'site-shell',
+		{ 'notebook-shell': notebook, 'corkboard-shell': corkboard, 'blog-shell': blog }
+	]}
+	data-sveltekit-preload-data={notebook || blog ? 'off' : undefined}
+>
 	<SiteNav access={data.notebookAccess} />
 	{#if quiz}<Nav />{/if}
 	<main
@@ -75,7 +82,17 @@
 		margin: 0 auto;
 		padding: 32px 24px;
 	}
-	:global(.dark) .site-shell:not(.notebook-shell) {
+	.blog-shell {
+		background: #fff;
+		--background: #fff;
+		--surface: #fff;
+		--surface-2: #f6f8fb;
+		--border: #e3e8ef;
+		--foreground: #29394d;
+		--muted: #748092;
+		--primary-foreground: #fff;
+	}
+	:global(.dark) .site-shell:not(.notebook-shell):not(.blog-shell) {
 		--primary: #8aafff;
 		--primary-hover: #b3caff;
 		--ring: #8aafff;

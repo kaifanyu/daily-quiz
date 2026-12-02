@@ -8,7 +8,7 @@ import { DEFAULT_SAMPLE_COUNT, sampleTopics } from '$lib/server/ai/sample-topics
 
 const bodySchema = z.object({
 	difficulty: z.enum(['advanced', 'expert', 'mixed']).optional(),
-	count: z.number().int().min(1).max(20).optional()
+	count: z.number().int().min(1).max(10).optional()
 });
 
 export const POST: RequestHandler = async ({ request, platform }) => {

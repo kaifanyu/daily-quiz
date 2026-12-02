@@ -2,16 +2,21 @@
 	"$schema": "./node_modules/wrangler/config-schema.json",
 	"name": "daily-quiz",
 	"compatibility_date": "2026-06-16",
-	"compatibility_flags": [
-		"nodejs_compat"
-	],
+	"compatibility_flags": ["nodejs_compat"],
 	"main": ".svelte-kit/cloudflare/_worker.js",
+	// Always rebuild server and browser assets together, including direct Wrangler deploys.
+	"build": {
+		"command": "yarn build",
+		"watch_dir": ["src", "static"]
+	},
 	"assets": {
 		"binding": "ASSETS",
 		"directory": ".svelte-kit/cloudflare"
 	},
 	"workers_dev": true,
 	"preview_urls": true,
+	// Connection settings configured in the dashboard must survive CLI deployments.
+	"keep_vars": true,
 
 	// Keep deployed migration history; retire the removed webcam room on the next deploy.
 	"migrations": [

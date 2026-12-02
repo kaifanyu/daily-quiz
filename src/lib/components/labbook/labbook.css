@@ -335,58 +335,26 @@
 	align-items: center;
 	justify-content: space-between;
 	gap: 28px;
-	padding-bottom: 42px;
-}
-.labbook .dashboard-heading .eyebrow {
-	font-size: 9px;
-	letter-spacing: 1.6px;
+	padding-bottom: 28px;
 }
 .labbook .dashboard-heading h1 {
 	font-size: 34px;
 	font-weight: 620;
 	letter-spacing: -1.1px;
 	line-height: 1.25;
-	margin: 10px 0 11px;
-}
-.labbook .dashboard-heading p {
-	font-size: 12px;
-	color: #84909d;
 	margin: 0;
 }
 .labbook .dashboard-heading > .primary-button {
-	margin-top: 9px;
+	flex-shrink: 0;
 }
 .labbook .collection {
 	padding-bottom: 44px;
-}
-.labbook .collection-heading {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 18px;
-	padding: 0 0 17px;
-	border-bottom: 1px solid var(--line);
-}
-.labbook .collection-title {
-	display: flex;
-	align-items: center;
-	gap: 10px;
-}
-.labbook .collection-title h2 {
-	font-size: 17px;
-	font-weight: 620;
-	letter-spacing: -0.25px;
-	margin: 0;
-}
-.labbook .collection-note {
-	font-size: 11px;
-	color: #8b96a3;
 }
 .labbook .dashboard-filters {
 	display: flex;
 	align-items: center;
 	gap: 12px;
-	margin: 22px 0 25px;
+	margin: 0 0 25px;
 }
 .labbook .search-wrap {
 	position: relative;
@@ -1070,13 +1038,30 @@
 .labbook .editor .note-render p {
 	margin: 0 0 10px;
 }
+.labbook .editor .note-render ul {
+	list-style: disc;
+}
+.labbook .editor .note-render ol {
+	list-style: decimal inside;
+	padding-left: 0;
+}
 .labbook .editor .note-render ul,
 .labbook .editor .note-render ol {
-	padding-left: 18px;
 	margin: 0 0 12px;
 }
+.labbook .editor .note-render ul,
+.labbook .editor .note-render li > ol {
+	padding-left: 18px;
+}
 .labbook .editor .note-render li {
-	margin: 4px 0;
+	margin: 3px 0;
+}
+.labbook .editor .note-render li > p {
+	margin-bottom: 7px;
+}
+.labbook .editor .note-render ol > li > p:first-child,
+.labbook .editor .note-render ol > li > input + p {
+	display: inline;
 }
 .labbook .editor .note-render strong {
 	color: #36495d;
@@ -1137,7 +1122,10 @@
 	height: auto;
 	object-fit: contain;
 	border-radius: 4px;
-	margin: 14px 0;
+	margin: 14px auto;
+}
+.labbook .editor .note-render img[width] {
+	max-height: none;
 }
 .labbook .editor .note-render figure {
 	margin: 16px 0;
@@ -1216,76 +1204,6 @@
 .labbook .page-end svg {
 	width: 15px;
 	height: 15px;
-}
-.labbook .writing-help {
-	border: 1px solid #e3e9f0;
-	border-radius: 4px;
-	background: #f8fafc;
-	margin: 0 0 26px;
-	padding: 11px 14px;
-}
-.labbook .writing-help summary {
-	cursor: pointer;
-	list-style: none;
-	font-size: 10px;
-	letter-spacing: 0.2px;
-	font-weight: 600;
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	color: #77879a;
-	padding: 0 0 4px;
-}
-.labbook .writing-help summary::-webkit-details-marker {
-	display: none;
-}
-.labbook .writing-help summary > span {
-	font-size: 15px;
-	color: #9baabc;
-	font-weight: 400;
-}
-.labbook .writing-help[open] summary > span {
-	transform: rotate(45deg);
-}
-.labbook .writing-help-body {
-	padding-top: 12px;
-	display: flex;
-	gap: 10px 24px;
-	flex-wrap: wrap;
-}
-.labbook .writing-help-body .writing-hint {
-	flex-basis: 100%;
-	margin-bottom: 0;
-}
-.labbook .writing-help-body .syntax-row {
-	margin-bottom: 0;
-}
-.labbook .writing-hint {
-	color: #8a95a1;
-	font-size: 10px;
-	line-height: 1.85;
-	margin: 0 0 16px;
-}
-.labbook .syntax-row {
-	margin: 0 0 12px;
-}
-.labbook .syntax-row span {
-	display: block;
-	font-size: 9px;
-	letter-spacing: 0.2px;
-	color: #8b97a4;
-	margin-bottom: 4px;
-}
-.labbook .syntax-row code {
-	display: inline-block;
-	border: 1px solid #e0e7ef;
-	padding: 4px 6px;
-	color: #6380a5;
-	background: #edf2f8;
-	border-radius: 3px;
-	font: 10px/1.6 var(--mono);
-	max-width: 100%;
-	overflow-wrap: anywhere;
 }
 .labbook .app-dialog {
 	width: min(540px, calc(100% - 32px));
@@ -1567,9 +1485,6 @@
 	.labbook .paper-card {
 		min-height: 227px;
 	}
-	.labbook .collection-note {
-		font-size: 10px;
-	}
 	.labbook .dashboard-filters {
 		gap: 9px;
 	}
@@ -1691,17 +1606,11 @@
 		min-height: calc(100vh - 63px);
 	}
 	.labbook .dashboard-heading {
-		padding-bottom: 31px;
+		padding-bottom: 24px;
 		gap: 20px;
 	}
 	.labbook .dashboard-heading h1 {
 		font-size: 28px;
-	}
-	.labbook .dashboard-heading p {
-		font-size: 11px;
-	}
-	.labbook .dashboard-heading .eyebrow {
-		font-size: 8px;
 	}
 	.labbook .dashboard-heading > .primary-button {
 		padding: 9px 13px;
@@ -1709,7 +1618,6 @@
 	}
 	.labbook .dashboard-filters {
 		flex-wrap: wrap;
-		margin-top: 19px;
 	}
 	.labbook .dashboard-search {
 		flex-basis: 100%;
@@ -1723,9 +1631,6 @@
 	.labbook .filter-select select {
 		flex: 1;
 		max-width: none;
-	}
-	.labbook .collection-note {
-		display: none;
 	}
 	.labbook .paper-card {
 		padding: 19px 18px 16px;
@@ -1954,39 +1859,24 @@
 	.labbook .page-end {
 		font-size: 9px;
 	}
-	.labbook .writing-help summary {
-		font-size: 11px;
-	}
 	.labbook .dashboard {
 		padding: 31px 20px 0;
 		min-height: calc(100vh - 59px);
 	}
 	.labbook .dashboard-heading {
 		display: block;
-		padding-bottom: 28px;
+		padding-bottom: 24px;
 	}
 	.labbook .dashboard-heading h1 {
 		font-size: 29px;
-		margin: 10px 0;
-	}
-	.labbook .dashboard-heading p {
-		font-size: 11px;
-		line-height: 1.7;
-		max-width: 260px;
 	}
 	.labbook .dashboard-heading > .primary-button {
 		margin-top: 21px;
 		font-size: 11px;
 		min-height: 37px;
 	}
-	.labbook .collection-title h2 {
-		font-size: 16px;
-	}
-	.labbook .collection-heading {
-		padding-bottom: 15px;
-	}
 	.labbook .dashboard-filters {
-		margin: 18px 0 20px;
+		margin: 0 0 20px;
 		gap: 8px;
 	}
 	.labbook .filter-select {
@@ -2155,7 +2045,6 @@
 	.labbook .masthead,
 	.labbook .library,
 	.labbook .toolbar,
-	.labbook .writing-help,
 	.labbook .paper-actions,
 	.labbook .editor-topline,
 	.labbook .dashboard,
@@ -2348,39 +2237,6 @@
 }
 
 /* The two collections share a notebook and editor. */
-.labbook .collection-tabs {
-	display: flex;
-	align-items: center;
-	gap: 28px;
-	border-bottom: 1px solid var(--line);
-	margin: -8px 0 27px;
-}
-.labbook .collection-tab {
-	display: inline-flex;
-	align-items: center;
-	gap: 9px;
-	min-height: 42px;
-	padding: 0 3px 12px;
-	border-bottom: 2px solid transparent;
-	margin-bottom: -1px;
-	color: #8390a0;
-	font-size: 13px;
-	font-weight: 600;
-}
-.labbook .collection-tab:hover {
-	color: var(--blue);
-}
-.labbook .collection-tab.active,
-.labbook .collection-tab[aria-current='page'] {
-	border-bottom-color: var(--blue);
-	color: var(--blue);
-}
-.labbook .collection-tab.active .paper-count,
-.labbook .collection-tab[aria-current='page'] .paper-count {
-	background: #edf2fd;
-	border-color: #d9e3f7;
-	color: #6487c6;
-}
 .labbook .sidebar-collection-tabs {
 	display: flex;
 	gap: 3px;
@@ -2425,15 +2281,6 @@
 	}
 }
 @media (max-width: 580px) {
-	.labbook .collection-tabs {
-		gap: 24px;
-		margin: 0 0 24px;
-	}
-	.labbook .collection-tab {
-		font-size: 12px;
-		min-height: 40px;
-		padding-bottom: 11px;
-	}
 	.labbook .sidebar-collection-tabs {
 		grid-column: 1/-1;
 		grid-row: 2;
@@ -2442,15 +2289,6 @@
 	.labbook .sidebar-collection-tabs a {
 		min-height: 31px;
 		font-size: 11px;
-	}
-	.labbook .writing-help {
-		margin-bottom: 23px;
-	}
-	.labbook .writing-help-body {
-		gap: 12px 18px;
-	}
-	.labbook .writing-help-body .syntax-row {
-		flex-basis: 100%;
 	}
 }
 
@@ -2531,9 +2369,20 @@
 .labbook .app-dialog::backdrop {
 	background: #14213665;
 }
-.labbook .recovery-banner {
-	max-width: 1172px;
-	margin: 20px auto;
+.labbook .manual-save-controls {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 16px;
+	width: 100%;
+}
+.labbook .manual-save-message {
+	font-size: 12px;
+	letter-spacing: 0;
+	text-transform: none;
+	line-height: 1.6;
+	color: #65758a;
 }
 .labbook .note-render .task-item {
 	list-style: none;

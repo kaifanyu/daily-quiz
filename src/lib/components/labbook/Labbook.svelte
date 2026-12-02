@@ -2,7 +2,6 @@
 	import { onMount, tick, untrack } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { resolve } from '$app/paths';
-	import { beforeNavigate, goto } from '$app/navigation';
 	import type {
 		Concept,
 		Library,
@@ -28,13 +27,19 @@
 		continueList,
 		templates
 	} from '$lib/labbook/editor';
-	import { NotebookClient, type BrowserDraft, type SaveStatus } from '$lib/labbook/client';
+	import { ManualSave, type ManualStatus } from '$lib/manual-save';
+	import { mergeManualLibrary, sameLibrary, saveManualLibrary } from '$lib/labbook/manual';
+	import { createTextareaHistory } from '$lib/labbook/textarea-history';
+	import { resizeTextarea } from '$lib/labbook/textarea-size';
+	import {
+		attachImageResizing,
+		resizedImageMarkdown,
+		type ImageResize
+	} from '$lib/labbook/image-resize';
 	import './labbook.css';
-	let {
-		library,
-		canEdit,
-		storageMode
-	}: { library: Library; canEdit: boolean; storageMode: 'local' | 'cloud' } = $props();
+	import '$lib/labbook/image-resize.css';
+	let { library, canEdit }: { library: Library; canEdit: boolean; storageMode: 'local' | 'cloud' } =
+		$props();
 	let notebook = $state<Library>(untrack(() => normalizeLibrary(library).state));
 	let collection = $state<'papers' | 'concepts'>('papers');
 	let activeId = $state<string | null>(null);
@@ -46,16 +51,14 @@
 	let mathReady = $state(false),
 		narrow = $state(false),
 		sidebarPreference = $state<boolean | null>(null);
-	let status = $state<SaveStatus>('saved'),
-		statusText = $state(''),
-		notice = $state('');
-	let drafts = $state<BrowserDraft[]>([]),
-		toast = $state('');
+	let status = $state<ManualStatus>('saved');
+	let statusText = $state('');
+	let ready = $state(false);
 	let undo = $state<(() => void) | null>(null);
-	let client: NotebookClient | undefined;
-	let toastTimer: ReturnType<typeof setTimeout> | undefined;
+	let client: ManualSave<Library> | undefined;
 	let lastEditor: HTMLTextAreaElement | null = null;
 	const editors = new SvelteMap<string, HTMLTextAreaElement>();
+	const editHistories = new SvelteMap<string, ReturnType<typeof createTextareaHistory>>();
 	let sidebarToggle = $state<HTMLButtonElement>(),
 		sidebarElement = $state<HTMLElement>(),
 		sidebarSearch = $state<HTMLInputElement>();
@@ -84,8 +87,7 @@
 		pdfTarget: string | null = null,
 		deleteTarget: string | null = null;
 	let importError = $state('');
-	let pendingImport = $state<Library | null>(null),
-		recoveryId: string | null = null;
+	let pendingImport = $state<Library | null>(null);
 	let pdfUrl = $state<string | null>(null);
 	let revokePdf: (() => void) | undefined;
 	const sections: { key: NoteKey; title: string; prompt: string }[] = [
@@ -166,7 +168,10 @@
 		item.notes['what-it-does']
 			.replace(/```[\s\S]*?```/g, '')
 			.replace(/\$\$[\s\S]*?\$\$/g, '')
-			.replace(/!\[[^\]]*\]\([^)]+\)/g, '')
+			.replace(
+				/!\[[^\]\n]*\]\((?:<[^>\n]+>|[^\s)]+)(?:\s+"(?:\\.|[^"\\])*")?\)(?:\{width=\d{1,4}\})?/g,
+				''
+			)
 			.replace(/[*#`]/g, '')
 			.replace(/\s+/g, ' ')
 			.trim()
@@ -174,20 +179,29 @@
 	const countNotes = (item: LibraryEntry) =>
 		sections.filter((section) => item.notes[section.key]?.trim()).length;
 	function preview(source: string) {
-		if (!mathReady) return renderMarkdown(source, notebook.attachments);
-		return renderMarkdown(source, notebook.attachments);
+		void mathReady;
+		return renderMarkdown(source, notebook.attachments, canEdit && view === 'split');
+	}
+	function resizeImage(key: NoteKey, sizing: ImageResize) {
+		if (!canEdit || view !== 'split' || !current) return;
+		const before = current.notes[key] ?? '';
+		const next = resizedImageMarkdown(before, sizing);
+		if (next === before) return;
+		const editor = editors.get(key);
+		editorHistory(current.id, key, before).record(
+			next,
+			editor?.selectionStart,
+			editor?.selectionEnd
+		);
+		current.notes[key] = next;
+		changed(current);
+		void tick().then(() => {
+			if (editor) resize(editor);
+		});
 	}
 	function announce(message: string, action: (() => void) | null = null) {
-		toast = message;
+		statusText = message;
 		undo = action;
-		clearTimeout(toastTimer);
-		toastTimer = setTimeout(
-			() => {
-				toast = '';
-				undo = null;
-			},
-			action ? 12000 : 5000
-		);
 	}
 	function changed(item?: LibraryEntry) {
 		if (!canEdit) return;
@@ -195,14 +209,26 @@
 		client?.changed();
 	}
 	function resize(editor: HTMLTextAreaElement) {
-		if (!editor.offsetParent) return;
-		editor.style.height = 'auto';
-		editor.style.height = `${Math.max(concepts ? 360 : 150, editor.scrollHeight + 3)}px`;
+		resizeTextarea(editor, concepts ? 360 : 150);
+	}
+	function editorHistory(id: string, key: NoteKey, value: string) {
+		const historyKey = `${id}:${key}`;
+		let history = editHistories.get(historyKey);
+		if (!history) history = createTextareaHistory(value);
+		editHistories.delete(historyKey);
+		editHistories.set(historyKey, history);
+		// Keep recent sections available when moving between notes without retaining every edit forever.
+		while (editHistories.size > 12) editHistories.delete(editHistories.keys().next().value!);
+		return history;
 	}
 	function attachEditor(node: HTMLTextAreaElement) {
 		editors.set(node.dataset.slug!, node);
+		const detachHistory = untrack(() =>
+			editorHistory(node.dataset.entryId!, node.dataset.slug as NoteKey, node.value).attach(node)
+		);
 		resize(node);
 		return () => {
+			detachHistory();
 			if (lastEditor === node) lastEditor = null;
 			editors.delete(node.dataset.slug!);
 		};
@@ -368,12 +394,17 @@
 			start = before === destination.source ? destination.start : before.length,
 			end = before === destination.source ? destination.end : before.length;
 		item.notes[destination.key] = before.slice(0, start) + text + before.slice(end);
+		editorHistory(item.id, destination.key, before).record(
+			item.notes[destination.key],
+			start + text.length,
+			start + text.length
+		);
 		changed(item);
 		if (activeId === item.id) {
 			if (view === 'read') view = 'write';
 			await tick();
 			const editor = editors.get(destination.key);
-			editor?.focus();
+			editor?.focus({ preventScroll: true });
 			editor?.setSelectionRange(start + text.length, start + text.length);
 			if (editor) {
 				resize(editor);
@@ -397,6 +428,7 @@
 		changed(current);
 	}
 	function noteKey(event: KeyboardEvent) {
+		if (event.defaultPrevented || event.isComposing) return;
 		continueList(event);
 		if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'b') {
 			event.preventDefault();
@@ -406,6 +438,21 @@
 				`**${editor.value.slice(editor.selectionStart, editor.selectionEnd) || 'bold text'}**`
 			);
 		}
+	}
+	function saveShortcut(event: KeyboardEvent) {
+		if (
+			!canEdit ||
+			!current ||
+			event.defaultPrevented ||
+			event.isComposing ||
+			event.altKey ||
+			event.shiftKey ||
+			!(event.ctrlKey || event.metaKey) ||
+			event.key.toLowerCase() !== 's'
+		)
+			return;
+		event.preventDefault();
+		if (ready && !event.repeat) void client?.save();
 	}
 	function showEquation() {
 		insertTarget = target();
@@ -501,15 +548,14 @@
 		link.click();
 		setTimeout(() => URL.revokeObjectURL(url), 2000);
 	}
-	async function prepareImport(file?: File, draft?: BrowserDraft) {
+	async function prepareImport(file?: File) {
 		if (!canEdit) return;
 		try {
 			if (file && file.size > 50 * 1024 * 1024)
 				throw new Error('Choose a backup smaller than 50 MB.');
-			const value = draft?.state ?? JSON.parse(await file!.text());
+			const value = JSON.parse(await file!.text());
 			pendingImport = parseBackup(value);
 			importError = '';
-			recoveryId = draft?.id ?? null;
 			importDialog?.showModal();
 		} catch (error) {
 			announce(error instanceof Error ? error.message : 'This backup could not be read.');
@@ -517,8 +563,7 @@
 	}
 	async function confirmImport() {
 		if (!canEdit || !pendingImport) return;
-		const incoming = $state.snapshot(pendingImport),
-			recoveredId = recoveryId;
+		const incoming = $state.snapshot(pendingImport);
 		try {
 			const candidate = $state.snapshot(notebook);
 			const mapping: Record<string, string> = Object.create(null);
@@ -558,8 +603,10 @@
 						continue;
 					}
 					if (existing) {
-						item.id = crypto.randomUUID();
-						item.title = `${item.title.slice(0, 984)} (imported copy)`;
+						const index = candidate[group].findIndex((record) => record.id === item.id);
+						if (index < 0)
+							throw new Error('This backup changes an item type. Import it separately.');
+						candidate[group].splice(index, 1);
 					}
 					if (group === 'papers') candidate.papers.push(item as Paper);
 					else candidate.concepts.push(item as Concept);
@@ -577,10 +624,6 @@
 			}
 			importDialog?.close();
 			pendingImport = null;
-			if (recoveredId && (await client?.settle())) {
-				await client?.clearDraft(recoveredId);
-				drafts = drafts.filter((draft) => draft.id !== recoveredId);
-			}
 			announce(
 				`${added} ${added === 1 ? 'item' : 'items'} imported${skipped ? `; ${skipped} unchanged skipped` : ''}.`
 			);
@@ -592,38 +635,6 @@
 		}
 	}
 
-	function keyboard(event: KeyboardEvent) {
-		if (canEdit && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
-			event.preventDefault();
-			void client?.flush();
-		}
-	}
-	function beforeUnload(event: BeforeUnloadEvent) {
-		if (client?.dirty) {
-			void client.flush();
-			event.preventDefault();
-		}
-	}
-	beforeNavigate((navigation) => {
-		if (!canEdit || !client?.dirty || navigation.to?.url.pathname === location.pathname) return;
-		if (navigation.willUnload) {
-			void client.flush();
-			navigation.cancel();
-			return;
-		}
-		const destination = navigation.to?.url;
-		if (!destination) return;
-		navigation.cancel();
-		void client.settle().then((saved) => {
-			if (saved)
-				void goto(
-					resolve(`${destination.pathname}${destination.search}${destination.hash}` as '/')
-				);
-			else
-				notice =
-					'Your latest changes are still in this notebook. Retry saving or export a backup before leaving.';
-		});
-	});
 	onMount(() => {
 		const media = window.matchMedia('(max-width:900px)');
 		narrow = media.matches;
@@ -646,27 +657,59 @@
 				/* Formulas remain visible as source if the renderer is unavailable. */
 			});
 		if (canEdit) {
-			statusText = storageMode === 'local' ? 'Saved on this device' : 'Saved to your library';
-			client = new NotebookClient({
+			client = new ManualSave({
+				scope: 'library',
+				autosaveIntervalMs: 5 * 60 * 1000,
+				initial: $state.snapshot(notebook),
 				getState: () => $state.snapshot(notebook),
-				onRevision: (revision) => (notebook.revision = revision),
+				onChange: (value) => {
+					notebook = value;
+					updatePdf();
+				},
 				onStatus: (value, message) => {
 					status = value;
 					statusText = message;
 				},
-				onNotice: (message) => (notice = message),
-				storageMode
+				validate: (value) => normalizeLibrary(value).state,
+				equal: sameLibrary,
+				merge: mergeManualLibrary,
+				commit: saveManualLibrary
 			});
-			void client.open().then((values) => (drafts = values));
-		} else statusText = 'Reading view';
+			void client.open().finally(() => (ready = true));
+		}
 		return () => {
 			media.removeEventListener('change', resizeWorkspace);
-			clearTimeout(toastTimer);
 			revokePdf?.();
-			void client?.flush();
+			client?.stop();
 		};
 	});
 </script>
+
+{#snippet saveControl()}
+	<div class="manual-save-controls">
+		<span class="manual-save-message" role="status"
+			>{statusText ||
+				(status === 'unsaved'
+					? 'Unsaved changes · Autosaves every 5 min'
+					: 'Autosaves every 5 min')}</span
+		>
+		{#if undo}<button
+				class="quiet-button"
+				onclick={() => {
+					undo?.();
+					undo = null;
+					statusText = '';
+				}}>Undo</button
+			>{/if}
+		<button
+			class="primary-button"
+			title="Save now (Ctrl+S or ⌘S)"
+			aria-keyshortcuts="Control+s Meta+s"
+			disabled={!ready || status === 'saving'}
+			onclick={() => void client?.save()}>{status === 'saving' ? 'Saving...' : 'Save'}</button
+		>
+	</div>
+{/snippet}
 
 <!-- eslint-disable svelte/no-at-html-tags -- Only the HTML-escaping Markdown renderer and KaTeX with trust:false generate this HTML; raw note HTML is never passed through. -->
 <svelte:head>
@@ -678,80 +721,30 @@
 	<link rel="stylesheet" href="/labbook/vendor/katex/katex.min.css" />
 </svelte:head>
 <svelte:window
+	onkeydown={saveShortcut}
 	onhashchange={route}
-	onkeydown={keyboard}
-	onbeforeunload={beforeUnload}
+	onpagehide={() => void client?.cache()}
 	onresize={() => {
 		for (const editor of editors.values()) resize(editor);
 	}}
 />
 <svelte:document
 	onvisibilitychange={() => {
-		if (document.visibilityState === 'hidden') void client?.flush();
+		if (document.visibilityState === 'hidden') void client?.cache();
 	}}
 />
 <div class="labbook" data-view={effectiveView} data-collection={collection}>
-	{#if notice}<div class="app-notice" role="status">
-			{notice}<span class="notice-actions"
-				><button onclick={() => exportLibrary()}>Export current notes</button
-				>{#if status !== 'conflict'}<button onclick={() => client?.flush()}>Retry save</button
-					>{/if}</span
-			>
-		</div>{/if}
-	{#if canEdit && drafts.length}<div class="recovery-banner">
-			<span>Notes from an earlier browser session are available.</span><button
-				onclick={() => prepareImport(undefined, drafts[0])}>Recover browser notes</button
-			><button onclick={() => exportLibrary(drafts[0].state, 'labbook-recovery')}
-				>Export recovery copy</button
-			>
-		</div>{/if}
 	{#if !current}
 		<main class="dashboard">
 			<section class="dashboard-heading" aria-labelledby="dashboard-title">
-				<div>
-					<div class="eyebrow">
-						{concepts ? 'Your ideas, made clearer' : 'Your personal research notebook'}
-					</div>
-					<h1 id="dashboard-title">
-						{concepts ? 'Your concepts, connected.' : 'Your reading, connected.'}
-					</h1>
-					<p>
-						{concepts
-							? 'Explore a topic. Follow an idea. Build your understanding.'
-							: 'Keep the papers. Capture the ideas. Make them your own.'}
-					</p>
-				</div>
+				<h1 id="dashboard-title">
+					{concepts ? 'Concepts' : 'Research Paper Collection'}
+				</h1>
 				{#if canEdit}<button class="primary-button" onclick={() => openMetadata()}
 						><span class="plus" aria-hidden="true">+</span> Add a {itemName}</button
 					>{/if}
 			</section>
-			<nav class="collection-tabs" aria-label="Notebook collections">
-				<a
-					class="collection-tab"
-					class:active={!concepts}
-					href="#/"
-					aria-current={!concepts ? 'page' : undefined}
-					>Papers <span class="paper-count">{notebook.papers.length}</span></a
-				><a
-					class="collection-tab"
-					class:active={concepts}
-					href="#/concepts"
-					aria-current={concepts ? 'page' : undefined}
-					>Concepts <span class="paper-count">{notebook.concepts.length}</span></a
-				>
-			</nav>
-			<section class="collection" aria-labelledby="collection-title">
-				<div class="collection-heading">
-					<div class="collection-title">
-						<h2 id="collection-title">{concepts ? 'All topics' : 'All papers'}</h2>
-						<span class="paper-count">{entries.length}</span>
-					</div>
-					<span class="collection-note"
-						>{concepts
-							? 'A place for the ideas you want to understand.'
-							: 'A home for the papers you read and the ideas they spark.'}</span
-					>
-				</div>
+			<section class="collection" aria-labelledby="dashboard-title">
 				<div class="dashboard-filters">
 					<div class="search-wrap dashboard-search">
 						<span class="search-icon" aria-hidden="true">⌕</span><label
@@ -842,13 +835,7 @@
 					</div>{/if}
 			</section>
 			<footer class="dashboard-footer">
-				<div class="storage-caption">
-					<span class="storage-dot" aria-hidden="true"></span><span
-						role="status"
-						data-status={status}
-						>{statusText || (canEdit ? 'Your research, saved locally.' : 'Reading view')}</span
-					>
-				</div>
+				{#if canEdit}{@render saveControl()}{/if}
 				<div class="footer-actions">
 					{#if canEdit}<button class="quiet-button" onclick={() => backupInput?.click()}
 							>Import backup</button
@@ -961,10 +948,7 @@
 						<div class="document-type">{concepts ? 'Concept note' : 'Research note'}</div>
 					</div>
 					<div class="editor-status">
-						<span class="save-status" role="status" data-status={status}>{statusText}</span><button
-							class="quiet-button"
-							onclick={() => exportLibrary()}>Export</button
-						>
+						<button class="quiet-button" onclick={() => exportLibrary()}>Export</button>
 					</div>
 				</div>
 				<h1 class="paper-title">{current.title}</h1>
@@ -1061,6 +1045,7 @@
 										id={`note-${section.key}`}
 										class="note-input"
 										data-slug={section.key}
+										data-entry-id={current.id}
 										aria-label={section.title}
 										value={current.notes[section.key] ?? ''}
 										placeholder="Write your notes here…"
@@ -1070,7 +1055,16 @@
 										onkeydown={noteKey}
 										onpaste={pasteImage}
 										{@attach attachEditor}></textarea>{/if}
-								<div class="note-render">
+								<div
+									class="note-render"
+									{@attach (node) => {
+										void preview(current.notes[section.key] ?? '');
+										if (canEdit && view === 'split')
+											return attachImageResizing(node, (sizing) =>
+												resizeImage(section.key, sizing)
+											);
+									}}
+								>
 									{#if current.notes[section.key]}{@html preview(
 											current.notes[section.key] ?? ''
 										)}{:else}<p class="empty-note">
@@ -1079,25 +1073,8 @@
 								</div>
 							</section>{/each}
 					</div>{/key}
-				{#if canEdit}<details class="writing-help">
-						<summary>The writing desk <span aria-hidden="true">+</span></summary>
-						<div class="writing-help-body">
-							<p class="writing-hint">
-								Write in Markdown. Add equations in LaTeX. See it take shape in Split view.
-							</p>
-							<div class="syntax-row"><span>Inline equation</span><code>$x_t = f(x_t)$</code></div>
-							<div class="syntax-row">
-								<span>Display equation</span><code>$$\mathcal&#123;L&#125; = …$$</code>
-							</div>
-							<div class="syntax-row"><span>Code block</span><code>```python … ```</code></div>
-							<p class="writing-hint">
-								Paste an image into a note, or use the Image button. Enter continues a list; Enter
-								again leaves it.
-							</p>
-						</div>
-					</details>{/if}
 				<div class="page-end">
-					<span>A little clearer than before.</span><span aria-hidden="true">⌑</span>
+					{#if canEdit}{@render saveControl()}{:else}<span>A little clearer than before.</span>{/if}
 				</div>
 			</main>
 		</div>
@@ -1193,7 +1170,8 @@
 						bind:value={formYear}
 						inputmode="numeric"
 						maxlength="4"
-						pattern="[0-9]{4}"
+						pattern={'[0-9]{4}'}
+						title="Enter a four-digit year, such as 2023."
 						placeholder="2026"
 					/>{/if}<label for="edit-tags">Tags</label><input
 					id="edit-tags"
@@ -1213,7 +1191,7 @@
 						type="submit"
 						class="primary"
 						>{editingExisting
-							? 'Save details'
+							? 'Apply details'
 							: editingConcept
 								? 'Create topic'
 								: 'Add paper'}</button
@@ -1299,8 +1277,8 @@
 				including notes and attachments.
 			</p>
 			<p class="field-hint">
-				Your existing collection is kept. Changed versions are added as separate copies; exact
-				duplicates are skipped.
+				Matching notes are updated in this browser without creating copies. Nothing is published
+				until the next save. Unsaved changes are saved automatically every 5 minutes.
 			</p>
 			<div class="dialog-actions">
 				<button onclick={() => importDialog?.close()}>Cancel</button><button
@@ -1310,13 +1288,4 @@
 			</div>
 		</dialog>
 	{/if}
-	{#if toast}<div class="toast" role="status">
-			{toast}{#if undo}<button
-					onclick={() => {
-						undo?.();
-						undo = null;
-						toast = '';
-					}}>Undo</button
-				>{/if}
-		</div>{/if}
 </div>

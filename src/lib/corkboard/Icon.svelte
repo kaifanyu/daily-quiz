@@ -1,6 +1,8 @@
 <script lang="ts">
 	let { name, size = 20 }: { name: string; size?: number } = $props();
 	const paths: Record<string, string> = {
+		back: 'M20 12H4 M10 6l-6 6 6 6',
+		search: 'M21 21l-5-5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
 		select: 'm5 3 15 10-7 1-3 7-5-18Z',
 		hand: 'M8 12V6a2 2 0 0 1 4 0v5-7a2 2 0 0 1 4 0v7-5a2 2 0 0 1 4 0v9c0 4-2 7-6 7h-1c-2 0-4-1-5-3l-5-6a2 2 0 0 1 3-3l2 2Z',
 		note: 'M14 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v9l-7 7Z M14 21v-7h7',
@@ -26,6 +28,8 @@
 		help: 'M9 8a3 3 0 1 1 5 2c-2 1-2 2-2 4 M12 17h.01',
 		edit: 'm15 4 5 5 M4 20l5-1L21 7l-5-5L4 14v6Z',
 		resize: 'M8 20 20 8 M14 20l6-6',
+		move: 'M12 3v18 M3 12h18 m-12-6 3-3 3 3 m-6 12 3 3 3-3 M6 9l-3 3 3 3 m12-6 3 3-3 3',
+		code: 'm8 6-6 6 6 6 m8-12 6 6-6 6 m-3-15-2 18',
 		board: 'M3 4h18v15H3V4Z M8 19v3 M16 19v3 M7 8h5v5H7Z M16 8h1 M16 12h1'
 	};
 </script>

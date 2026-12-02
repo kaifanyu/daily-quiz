@@ -53,10 +53,12 @@ export function allEntries(state: Library): LibraryEntry[] {
 
 function text(value: unknown, label: string, limit: number): string {
 	if (typeof value !== 'string') throw new Error(`${label} must be text.`);
+	// Most notes fit by UTF-16 length. Let the engine validate Unicode in one
+	// native scan instead of allocating/iterating a character for every save.
+	if (/[\uD800-\uDFFF]/u.test(value)) throw new Error(`${label} contains invalid Unicode.`);
+	if (value.length <= limit) return value;
 	let count = 0;
-	for (const character of value) {
-		const point = character.codePointAt(0)!;
-		if (point >= 0xd800 && point <= 0xdfff) throw new Error(`${label} contains invalid Unicode.`);
+	for (const _character of value) {
 		if (++count > limit) {
 			throw new Error(`${label} exceeds the ${limit.toLocaleString('en-US')}-character limit.`);
 		}

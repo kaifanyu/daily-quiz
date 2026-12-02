@@ -13,7 +13,7 @@
 	const META: Record<PromptName, { label: string; desc: string }> = {
 		quiz_generation: {
 			label: 'Quiz generation',
-			desc: 'System prompt used to write the multiple-choice and short-answer questions.'
+			desc: 'System prompt for 10 paragraph-answer questions. C++ stays at the fundamentals level; the quiz format rules apply even to saved prompts.'
 		}
 	};
 </script>
@@ -45,8 +45,11 @@
 						{:else}
 							<Badge>Default</Badge>
 						{/if}
-						{#if form?.saved === p.name}<span class="text-xs font-medium text-success">Saved ✓</span>{/if}
-						{#if form?.reset === p.name}<span class="text-xs font-medium text-success">Reset to default ✓</span>{/if}
+						{#if form?.saved === p.name}<span class="text-xs font-medium text-success">Saved ✓</span
+							>{/if}
+						{#if form?.reset === p.name}<span class="text-xs font-medium text-success"
+								>Reset to default ✓</span
+							>{/if}
 					</div>
 					<p class="mt-1 text-sm text-muted">{META[p.name].desc}</p>
 				</div>

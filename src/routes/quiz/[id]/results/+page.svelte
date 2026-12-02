@@ -26,9 +26,11 @@
 	<p class="mt-1 text-sm text-muted">Completed {formatDate(data.submission.created_at)}</p>
 	<div class="mt-3 flex flex-wrap items-center gap-2">
 		<Badge tone="primary" class="capitalize">{quiz.difficulty}</Badge>
-		<Badge tone="neutral"
-			>MCQ {evaluation.mcq_correct}/{evaluation.mcq_total} · {pct(accuracy)}</Badge
-		>
+		{#if evaluation.mcq_total > 0}
+			<Badge tone="neutral"
+				>MCQ {evaluation.mcq_correct}/{evaluation.mcq_total} · {pct(accuracy)}</Badge
+			>
+		{/if}
 	</div>
 </div>
 
@@ -46,17 +48,19 @@
 </section>
 
 <!-- Multiple choice review -->
-<section class="mb-10">
-	<h2 class="mb-4 text-lg font-semibold text-foreground">Multiple-choice review</h2>
-	<div class="space-y-4">
-		{#each evaluation.mcq_results as result, i (result.question_id)}
-			{@const q = mcqById.get(result.question_id)}
-			{#if q}
-				<McqResultCard question={q} {result} index={i + 1} />
-			{/if}
-		{/each}
-	</div>
-</section>
+{#if evaluation.mcq_results.length > 0}
+	<section class="mb-10">
+		<h2 class="mb-4 text-lg font-semibold text-foreground">Multiple-choice review</h2>
+		<div class="space-y-4">
+			{#each evaluation.mcq_results as result, i (result.question_id)}
+				{@const q = mcqById.get(result.question_id)}
+				{#if q}
+					<McqResultCard question={q} {result} index={i + 1} />
+				{/if}
+			{/each}
+		</div>
+	</section>
+{/if}
 
 <div class="flex flex-wrap gap-3">
 	<Button href="/quiz/new" size="lg">Generate another quiz</Button>

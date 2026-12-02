@@ -1,52 +1,114 @@
 <script lang="ts">
-	import { createAndOpenNote } from '$lib/notesClient';
-	import { getNotesStore } from '$lib/notesStore.svelte';
-	import Button from '$lib/components/Button.svelte';
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import { createBlogPost } from '$lib/blogs/create';
 	import type { PageData } from './$types';
 	let { data }: { data: PageData } = $props();
-
-	const store = getNotesStore();
+	let query = $state('');
+	let category = $state('All');
 	let creating = $state(false);
-	let creationError = $state('');
-
-	async function newNote() {
-		if (!data.notebookAccess.canEdit) return;
+	let error = $state('');
+	const categories = $derived(
+		[...new Set(data.notes.map((post) => post.category || 'General'))].sort()
+	);
+	const posts = $derived(
+		data.notes
+			.filter(
+				(post) =>
+					(category === 'All' || (post.category || 'General') === category) &&
+					(!query.trim() ||
+						`${post.title} ${post.category}`.toLowerCase().includes(query.trim().toLowerCase()))
+			)
+			.sort(
+				(a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at.localeCompare(a.updated_at)
+			)
+	);
+	const date = (value: string) =>
+		new Date(value).toLocaleDateString('en-US', {
+			month: 'long',
+			day: 'numeric',
+			year: 'numeric',
+			timeZone: 'UTC'
+		});
+	async function createPost() {
+		if (!data.notebookAccess.canEdit || creating) return;
 		creating = true;
-		creationError = '';
+		error = '';
 		try {
-			await createAndOpenNote(store);
-		} catch (error) {
-			creationError = error instanceof Error ? error.message : 'The post could not be created.';
+			const id = await createBlogPost(category === 'All' ? 'General' : category);
+			await goto(resolve(`/blogs/${encodeURIComponent(id)}?edit=1` as '/blogs'));
+		} catch (reason) {
+			error = reason instanceof Error ? reason.message : 'The post could not be created.';
 		} finally {
 			creating = false;
 		}
 	}
 </script>
 
-<div class="hidden flex-1 flex-col items-center justify-center p-10 text-center lg:flex">
-	<div class="flex h-12 w-12 items-center justify-center rounded-xl bg-surface-2 text-muted">
-		<svg
-			width="24"
-			height="24"
-			viewBox="0 0 24 24"
-			fill="none"
-			stroke="currentColor"
-			stroke-width="1.7"
-			stroke-linecap="round"
-			stroke-linejoin="round"
-			aria-hidden="true"
+<svelte:head
+	><title>Blogs — Labbook</title><meta
+		name="description"
+		content="Blog posts on Labbook."
+	/></svelte:head
+>
+
+<section class="blog-index">
+	<header class="blog-index-header">
+		<h1>Blogs</h1>
+		{#if data.notebookAccess.canEdit && data.configured}<button
+				class="blog-button primary"
+				onclick={createPost}
+				disabled={creating}>{creating ? 'Creating…' : '+ New post'}</button
+			>{/if}
+	</header>
+	{#if error}<p class="blog-notice error" role="alert">{error}</p>{/if}
+	<div class="blog-index-tools">
+		<div class="blog-filters" aria-label="Post categories">
+			<button
+				class:active={category === 'All'}
+				aria-pressed={category === 'All'}
+				onclick={() => (category = 'All')}>All posts <span>{data.notes.length}</span></button
+			>
+			{#each categories as item (item)}<button
+					class:active={category === item}
+					aria-pressed={category === item}
+					onclick={() => (category = item)}>{item}</button
+				>{/each}
+		</div>
+		<label class="blog-search"
+			><span class="blog-sr-only">Search blog posts</span><svg
+				viewBox="0 0 24 24"
+				aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4.5 4.5" /></svg
+			><input type="search" bind:value={query} placeholder="Search posts…" /></label
 		>
-			<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path
-				d="M14 2v6h6"
-			/><path d="M16 13H8M16 17H8M10 9H8" />
-		</svg>
 	</div>
-	<h2 class="mt-4 text-base font-semibold text-foreground">Thoughts worth sharing</h2>
-	<p class="mt-1 max-w-xs text-sm text-muted">
-		Choose a post from the collection to start reading.
-	</p>
-	{#if creationError}<p class="mt-3 text-sm text-danger" role="alert">{creationError}</p>{/if}
-	{#if data.notebookAccess.canEdit}<div class="mt-5">
-			<Button onclick={newNote} loading={creating}>New post</Button>
-		</div>{/if}
-</div>
+	<div class="blog-post-list">
+		{#each posts as post (post.id)}
+			<a class="blog-post-card" href={resolve('/blogs/[id]', { id: post.id })}>
+				<div class="blog-card-meta">
+					<span>{post.category || 'General'}</span>{#if post.pinned}<span class="blog-pinned"
+							>Pinned</span
+						>{/if}<time datetime={post.created_at}>{date(post.created_at)}</time>
+				</div>
+				<h2>{post.title || 'Untitled post'}</h2>
+				{#if post.description}<p class="blog-card-description">{post.description}</p>{/if}
+				<div class="blog-card-footer">
+					<span
+						>{post.readTime} min read{#if post.author}
+							&middot; {post.author}{/if}</span
+					><span aria-hidden="true">↗</span>
+				</div>
+			</a>
+		{:else}
+			<div class="blog-empty">
+				<h2>
+					{data.notes.length ? 'No posts match your search.' : 'No posts yet.'}
+				</h2>
+				{#if data.notes.length}<p>Try another word or choose a different category.</p>
+				{:else if data.notebookAccess.canEdit && data.configured}<p>
+						Select New post to create one.
+					</p>{/if}
+			</div>
+		{/each}
+	</div>
+</section>
