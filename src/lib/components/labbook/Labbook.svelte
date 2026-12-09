@@ -16,6 +16,7 @@
 		emptyNotes,
 		allEntries,
 		attachmentIds,
+		attachmentSource,
 		sameRecord
 	} from '$lib/labbook/model';
 	import {
@@ -23,6 +24,7 @@
 		renderMath,
 		loadKatex,
 		readAttachment,
+		storeAttachment,
 		insertText,
 		continueList,
 		templates
@@ -273,7 +275,9 @@
 		pdfUrl = null;
 		const item = activeId ? findEntry(activeId) : undefined;
 		const attachment = item?.pdfId ? notebook.attachments[item.pdfId] : undefined;
-		if (attachment?.mime === 'application/pdf') {
+		if (attachment?.mime === 'application/pdf' && attachment.url) {
+			pdfUrl = attachment.url;
+		} else if (attachment?.mime === 'application/pdf' && attachment.data) {
 			try {
 				const bytes = Uint8Array.from(atob(attachment.data.split(',')[1]), (character) =>
 					character.charCodeAt(0)
@@ -461,9 +465,10 @@
 	async function addImage(file: File | undefined, destination: Target | null) {
 		if (!canEdit || !file || !destination) return;
 		try {
-			const attachment = await readAttachment(file);
+			let attachment = await readAttachment(file);
 			if (!attachment.mime.startsWith('image/'))
 				throw new Error('Choose a PNG, JPEG, WebP, or GIF image.');
+			attachment = await storeAttachment(attachment);
 			if (!findEntry(destination.id)) return;
 			const id = crypto.randomUUID();
 			notebook.attachments[id] = attachment;
@@ -496,8 +501,9 @@
 		if (!canEdit || !file || !pdfTarget) return;
 		const id = pdfTarget;
 		try {
-			const attachment = await readAttachment(file);
+			let attachment = await readAttachment(file);
 			if (attachment.mime !== 'application/pdf') throw new Error('Choose a PDF file.');
+			attachment = await storeAttachment(attachment);
 			const item = findEntry(id);
 			if (!item) return;
 			const old = item.pdfId,
@@ -507,7 +513,7 @@
 			if (old) prune([old]);
 			changed(item);
 			updatePdf();
-			announce('PDF attached and included in backups.');
+			announce('PDF attached.');
 		} catch (error) {
 			announce(error instanceof Error ? error.message : 'The PDF could not be attached.');
 		}
@@ -573,7 +579,10 @@
 				const existing = Object.hasOwn(candidate.attachments, id)
 					? candidate.attachments[id]
 					: undefined;
-				const newId = existing && existing.data !== attachment.data ? crypto.randomUUID() : id;
+				const newId =
+					existing && attachmentSource(existing) !== attachmentSource(attachment)
+						? crypto.randomUUID()
+						: id;
 				mapping[id] = newId;
 				// Retain every imported attachment, including images temporarily absent from note text.
 				Object.defineProperty(candidate.attachments, newId, {

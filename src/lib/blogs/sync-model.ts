@@ -68,7 +68,12 @@ function label(field: 'title' | 'category', value: string): string {
 }
 
 export function attachmentEqual(left: Attachment, right: Attachment): boolean {
-	return left.name === right.name && left.mime === right.mime && left.data === right.data;
+	return (
+		left.name === right.name &&
+		left.mime === right.mime &&
+		left.data === right.data &&
+		left.url === right.url
+	);
 }
 
 export function snapshotFromNote(note: Note): BlogSnapshot {

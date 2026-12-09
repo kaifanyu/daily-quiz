@@ -12,6 +12,7 @@
 		continueList,
 		insertText,
 		readAttachment,
+		storeAttachment,
 		renderMath,
 		loadKatex,
 		templates
@@ -222,7 +223,7 @@
 		}
 		uploading = true;
 		try {
-			const attachment = await readAttachment(file);
+			const attachment = await storeAttachment(await readAttachment(file));
 			if (destroyed) return;
 			const imageId = `image-${crypto.randomUUID()}`;
 			const attachments = { ...document.attachments, [imageId]: attachment };

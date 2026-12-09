@@ -74,6 +74,21 @@ export async function readLibrary(platform: App.Platform | undefined): Promise<L
 	}
 }
 
+/** Checks one concept ID inside the database, without downloading the library. */
+export async function libraryHasConcept(
+	platform: App.Platform | undefined,
+	conceptId: string
+): Promise<boolean> {
+	const response = await database(platform)
+		.from('research_libraries')
+		.select('id')
+		.eq('id', 'default')
+		.filter('state->concepts', 'cs', JSON.stringify([{ id: conceptId }]))
+		.maybeSingle();
+	if (response.error) databaseError(response.error);
+	return !!response.data;
+}
+
 /** Saves and snapshots the previous state in one database transaction, guarded by revision. */
 export async function saveLibrary(
 	platform: App.Platform | undefined,

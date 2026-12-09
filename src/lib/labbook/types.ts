@@ -11,10 +11,15 @@ export type ConceptNotes = Record<ConceptNoteKey, string>;
 export type EntryKind = 'paper' | 'concept';
 export type Collection = 'papers' | 'concepts';
 
+/**
+ * Exactly one of `url` or `data` is set. New files are stored in Supabase Storage and
+ * referenced by `url`; older attachments embed a base64 `data:` URL.
+ */
 export interface Attachment {
 	name: string;
 	mime: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif' | 'application/pdf';
-	data: string;
+	data?: string;
+	url?: string;
 }
 
 interface EntryBase {

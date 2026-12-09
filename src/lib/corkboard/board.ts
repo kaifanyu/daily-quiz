@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isStoredFileUrl } from '../stored-file.ts';
 
 export const COLORS = ['yellow', 'cream', 'pink', 'blue', 'green'] as const;
 export const MIN_ZOOM = 0.2;
@@ -23,14 +24,23 @@ export function safeUrl(value: string): string | null {
 }
 
 const coordinate = z.number().finite().min(-1_000_000).max(1_000_000);
-const writingImageSchema = z.object({
-	name: z.string().max(200),
-	mime: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
-	data: z
-		.string()
-		.max(6_000_000)
-		.regex(/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/)
-});
+const writingImageMime = z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+// New images are stored files referenced by URL; older boards embed base64 data.
+const writingImageSchema = z.union([
+	z.object({
+		name: z.string().max(200),
+		mime: writingImageMime,
+		url: z.string().max(2000).refine(isStoredFileUrl)
+	}),
+	z.object({
+		name: z.string().max(200),
+		mime: writingImageMime,
+		data: z
+			.string()
+			.max(6_000_000)
+			.regex(/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/)
+	})
+]);
 const pinSchema = z
 	.object({
 		id: z.string().min(1).max(100),
@@ -65,7 +75,12 @@ const cardSchema = z.object({
 	image: z
 		.string()
 		.max(6_000_000)
-		.refine((value) => !value || /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value))
+		.refine(
+			(value) =>
+				!value ||
+				isStoredFileUrl(value) ||
+				/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value)
+		)
 });
 const boardSchema = z
 	.object({

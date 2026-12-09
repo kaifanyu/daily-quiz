@@ -41,6 +41,7 @@
 		type WritingChange,
 		type Point
 	} from './board';
+	import { storeDataUrl } from '$lib/stored-file';
 	import './corkboard.css';
 	let {
 		published,
@@ -928,6 +929,21 @@
 			card.title = title ?? file.name.replace(/\.[^.]+$/, '').slice(0, 200);
 			card.height = Math.min(520, Math.max(200, (216 * canvas.height) / canvas.width + 84));
 			if (card.image.length > 6_000_000) throw new Error('Image too large');
+			try {
+				// The board keeps only the stored file's URL, not the image bytes.
+				card.image = await storeDataUrl(card.image);
+			} catch (reason) {
+				if (!disposed)
+					error = reason instanceof Error ? reason.message : 'That image could not be uploaded.';
+				imageInput.value = '';
+				return;
+			}
+			if (disposed) return;
+			if (board.cards.length >= MAX_CARDS) {
+				error = 'This board is full. Remove a card before adding another image.';
+				imageInput.value = '';
+				return;
+			}
 			commit(() => {
 				board.cards.push(card);
 			});

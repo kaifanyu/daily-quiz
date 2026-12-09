@@ -1,4 +1,5 @@
 import type { Attachment } from './types';
+import { isStoredFileUrl, storeDataUrl } from '../stored-file.ts';
 type Attachments = Record<string, Attachment>;
 type MathRenderer = { renderToString(source: string, options: Record<string, unknown>): string };
 declare global {
@@ -59,6 +60,14 @@ function safeLink(value: string) {
 
 function attachmentImage(id: string, alt: string, attachments: Attachments) {
 	const attachment = Object.prototype.hasOwnProperty.call(attachments, id) ? attachments[id] : null;
+	if (
+		attachment &&
+		typeof attachment === 'object' &&
+		attachment.mime?.startsWith('image/') &&
+		isStoredFileUrl(attachment.url)
+	) {
+		return `<img class="note-image" src="${escapeHtml(attachment.url)}" alt="${escapeHtml(alt)}" loading="lazy" decoding="async">`;
+	}
 	const data = typeof attachment === 'string' ? attachment : attachment?.data;
 	const match =
 		typeof data === 'string' &&
@@ -473,6 +482,15 @@ export async function readAttachment(file: File): Promise<Attachment> {
 	const encodedMime = /^data:(image\/(?:webp|png));base64,/.exec(data)?.[1];
 	if (!encodedMime) throw new Error('This image could not be saved. Please try another image.');
 	return { name: file.name || 'Image', mime: encodedMime as 'image/webp' | 'image/png', data };
+}
+
+/** Uploads an embedded attachment to file storage. Local notebooks keep it embedded. */
+export async function storeAttachment(attachment: Attachment): Promise<Attachment> {
+	if (!attachment.data) return attachment;
+	const stored = await storeDataUrl(attachment.data);
+	return stored === attachment.data
+		? attachment
+		: { name: attachment.name, mime: attachment.mime, url: stored };
 }
 
 export function insertText(

@@ -243,7 +243,7 @@ function mergeText(
 }
 
 function sameAttachment(a: Attachment, b: Attachment): boolean {
-	return a.name === b.name && a.mime === b.mime && a.data === b.data;
+	return a.name === b.name && a.mime === b.mime && a.data === b.data && a.url === b.url;
 }
 
 export interface BlogMergeResult {

@@ -1,6 +1,12 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
-	import { continueList, insertText, readAttachment, templates } from '$lib/labbook/editor';
+	import {
+		continueList,
+		insertText,
+		readAttachment,
+		storeAttachment,
+		templates
+	} from '$lib/labbook/editor';
 	import {
 		COLORS,
 		MAX_CARD_TEXT,
@@ -10,6 +16,8 @@
 	} from './board';
 	import Icon from './Icon.svelte';
 	import MarkdownContent from './MarkdownContent.svelte';
+
+	type WritingImageMime = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
 
 	let {
 		card,
@@ -97,10 +105,12 @@
 				throw new Error('Choose a PNG, JPEG, WebP, or GIF image.');
 			if (Object.keys(card.attachments ?? {}).length >= MAX_WRITING_IMAGES)
 				throw new Error('This card has 20 images. Use another card for more.');
-			const attachment = await readAttachment(file);
+			const embedded = await readAttachment(file);
 			if (!active) return;
-			if (attachment.mime === 'application/pdf' || attachment.data.length > 6_000_000)
+			if (embedded.mime === 'application/pdf' || (embedded.data?.length ?? 0) > 6_000_000)
 				throw new Error('That image is too large. Try a smaller image.');
+			const attachment = await storeAttachment(embedded);
+			if (!active) return;
 			const id = crypto.randomUUID();
 			const name = attachment.name.slice(0, 200);
 			const markdown = `\n\n![${name.replace(/[\[\]\r\n]/g, ' ')}](attachment:${id})\n\n`;
@@ -111,7 +121,12 @@
 				throw new Error('This card is full. Remove some text before adding an image.');
 			onupdate({
 				text,
-				attachments: { ...card.attachments, [id]: { ...attachment, name, mime: attachment.mime } }
+				attachments: {
+					...card.attachments,
+					[id]: attachment.url
+						? { name, mime: embedded.mime as WritingImageMime, url: attachment.url }
+						: { name, mime: embedded.mime as WritingImageMime, data: embedded.data ?? '' }
+				}
 			});
 			message = '';
 			await changeView('split');

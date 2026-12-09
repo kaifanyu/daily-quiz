@@ -8,6 +8,7 @@ import type {
 	Paper,
 	PaperNotes
 } from './types.ts';
+import { isStoredFileUrl } from '../stored-file.ts';
 
 export const PAPER_NOTE_KEYS = [
 	'input-output',
@@ -109,10 +110,17 @@ function attachment(value: unknown, id: string, legacy: boolean): Attachment {
 	if (legacy && typeof value === 'string') {
 		value = { name: 'Imported image', mime: value.match(/^data:([^;]+);/)?.[1], data: value };
 	}
-	fields(value, ['name', 'mime', 'data'], [], 'An attachment');
+	fields(value, ['name', 'mime'], ['data', 'url'], 'An attachment');
 	const name = text(value.name, 'Attachment name', 500);
 	if (typeof value.mime !== 'string' || !MIME_TYPES.has(value.mime)) {
 		throw new Error('Attachments must be PNG, JPEG, WebP, GIF, or PDF files.');
+	}
+	if (own(value, 'url') === own(value, 'data')) {
+		throw new Error('An attachment must have either a stored file or embedded data.');
+	}
+	if (own(value, 'url')) {
+		if (!isStoredFileUrl(value.url)) throw new Error('An attachment has an invalid file address.');
+		return { name, mime: value.mime as Attachment['mime'], url: value.url };
 	}
 	const prefix = `data:${value.mime};base64,`;
 	if (typeof value.data !== 'string' || !value.data.startsWith(prefix)) {
@@ -389,6 +397,20 @@ export function parseBackup(raw: unknown): Library {
 	const state = readLibrary(raw, true);
 	migrate(state, true);
 	return state;
+}
+
+/** The file's public storage URL, or its embedded data URL for older attachments. */
+export function attachmentSource(value: Attachment): string {
+	return value.url ?? value.data ?? '';
+}
+
+export function sameAttachment(left: Attachment, right: Attachment): boolean {
+	return (
+		left.name === right.name &&
+		left.mime === right.mime &&
+		left.data === right.data &&
+		left.url === right.url
+	);
 }
 
 export function attachmentIds(entries: readonly LibraryEntry[]): Set<string> {

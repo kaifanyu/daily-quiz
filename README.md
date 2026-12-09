@@ -51,7 +51,7 @@ The version-2 save protocol sends only changed fields and newly uploaded images,
 
 In **Split** view, drag an image’s **Move** handle beside another image to arrange up to three images side by side, or above/below content to put it on its own row. Captions travel with their images, corner handles resize them, and Ctrl/Cmd+Z undoes layout changes directly in the preview. Image rows stack on small screens.
 
-Blogs reuse the `notes` table and `/api/notes` endpoints. New post content is a versioned `labbook-blog` JSON document containing Markdown, a description, an author, and embedded attachments. The original Daily Quiz notes have been moved into Concepts using deterministic `legacy-note-<id>` IDs; their categories become tags and their existing image files stay in storage. Migration takes a backup, checks the source snapshot and library revision, saves and verifies the concepts, then removes unchanged source rows. Older `/notes/[id]` and `/blogs/[id]` links redirect to the migrated concept.
+Blogs reuse the `notes` table and `/api/notes` endpoints. New post content is a versioned `labbook-blog` JSON document containing Markdown, a description, an author, and attachment links. The blog index reads a cached `notes.summary` instead of post bodies. The original Daily Quiz notes have been moved into Concepts using deterministic `legacy-note-<id>` IDs; their categories become tags and their existing image files stay in storage. Migration takes a backup, checks the source snapshot and library revision, saves and verifies the concepts, then removes unchanged source rows. Older `/notes/[id]` and `/blogs/[id]` links redirect to the migrated concept.
 
 The video-diffusion example contains original text and two original SVG diagrams under `static/blogs/video-diffusion/`. Its reading layout takes inspiration from Lilian Weng's technical essays; the source article and images are not copied. Edit the sample like any other post. Local migration snapshots are kept in the ignored `.labbook/backups/` directory.
 
@@ -59,7 +59,7 @@ The video-diffusion example contains original text and two original SVG diagrams
 
 This repo targets **Cloudflare Workers with static assets**, using `@sveltejs/adapter-cloudflare`. The webcam/live-stream feature, routes, and binding have been removed. Wrangler retains its original migration history and adds a deletion migration to retire the former Durable Object on the next deployment.
 
-The hosted notebook uses the **same Supabase project as Daily Quiz**, in a separate `research_libraries` table. It keeps the full library document, including attachments, plus one previous version. A database function checks the expected revision and updates the library and backup atomically. The table and function are inaccessible to anonymous/browser database clients; all access passes through SvelteKit server routes.
+The hosted notebook uses the **same Supabase project as Daily Quiz**, in a separate `research_libraries` table. It keeps the full library document plus one previous version. Images and PDFs are not stored in it: see **File storage** below. A database function checks the expected revision and updates the library and backup atomically. The table and function are inaccessible to anonymous/browser database clients; all access passes through SvelteKit server routes.
 
 Before deploying the new homepage:
 
@@ -86,13 +86,26 @@ Before deploying the new homepage:
 
 Use **Owner sign in** or open `/login` on the deployed site to edit. This is a single shared owner password, with no account registration, email provider, or separate authentication service. Sessions use a signed, secure, HTTP-only cookie and last 30 days with renewal during continued use. Rotating the password invalidates prior sessions. **Sign out** returns to public reading.
 
-Cloudflare Error 1102 means a Worker resource limit was exceeded. On October 2, 2026, live traces confirmed `exceededCpu` at the Free plan's 10 ms limit; the accompanying HTML error caused the notebook's JSON parse error. Both editors handle non-JSON failures without leaving the editor and retain local drafts. A subsequent Save reconciles a lost acknowledgement. Papers and Concepts autosave unsaved changes every five minutes; Blogs save on explicit clicks. Large embedded-image documents still require substantial CPU to parse, render, and persist. Raising the CPU limit requires Workers Paid; adding `limits.cpu_ms` on Free is rejected. Check live traces before attributing future failures to authentication or the network. See [Workers limits](https://developers.cloudflare.com/workers/platform/limits/).
+Cloudflare Error 1102 means a Worker resource limit was exceeded. On October 2, 2026, live traces confirmed `exceededCpu` at the Free plan's 10 ms limit; the accompanying HTML error caused the notebook's JSON parse error. Both editors handle non-JSON failures without leaving the editor and retain local drafts. A subsequent Save reconciles a lost acknowledgement. Papers and Concepts autosave unsaved changes every five minutes; Blogs save on explicit clicks. Keeping files in Storage keeps documents small enough to parse well within this limit. Raising the CPU limit requires Workers Paid; adding `limits.cpu_ms` on Free is rejected. Check live traces before attributing future failures to authentication or the network. See [Workers limits](https://developers.cloudflare.com/workers/platform/limits/).
 
 `yarn deploy` and direct `yarn wrangler deploy` both run a fresh production build and verify that the server's JavaScript/CSS references match the uploaded browser assets. A failed build stops deployment. Keep `wrangler types` out of the build script: Wrangler's type generation also invokes the custom build, so including it would recurse.
 
 On Windows, stop `yarn dev` or `yarn preview` with Ctrl+C before building or deploying. Their local Cloudflare process can lock `.svelte-kit/cloudflare`, causing an `EPERM` build failure. Stop the server and rerun `yarn deploy`; do not deploy output left behind by a failed build. Missing JavaScript files appear as MIME-type errors in the browser and prevent buttons from working.
 
 To test against Supabase during Vite development, set `LABBOOK_STORAGE=cloud` in `.dev.vars`. This also enables the normal owner-login requirement. Production always uses Supabase and never the local file store.
+
+## File storage
+
+Images and PDFs in papers, concepts, blog posts and corkboards are uploaded once to the public Supabase Storage bucket `labbook-files`, named by their SHA-256, through the owner-only `/api/files` route. Rows keep only each file's URL, so opening a page transfers text and the browser downloads (and caches) a file only when it is shown. Supabase's free plan allows 5 GB of egress per month; before this change every homepage view downloaded all embedded files (about 7 MB) from the database.
+
+Apply `supabase/migrations/0007_file_storage.sql` (bucket and `notes.summary`). Older rows with embedded base64 files stay readable; move them with:
+
+```powershell
+node scripts/move-files-to-storage.mjs           # dry run
+node scripts/move-files-to-storage.mjs --apply   # backs up to .labbook/backups/, then saves
+```
+
+Exports and backups now contain file links rather than file bytes. Local development notebooks still embed files.
 
 ## Checks
 
